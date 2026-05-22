@@ -16,6 +16,204 @@ Esta primeira versao tambem expoe um servidor MCP leve com a ferramenta `map_web
 - Registra historico de mudancas de estado.
 - Gera JSON claro para agentes de testes exploratorios.
 
+## Metodologia de mapeamento
+
+Do ponto de vista metodologico, esta PoC realiza uma observacao instrumentalizada e longitudinal do estado de uma interface web. Ela nao produz apenas uma captura estatica inicial. O processo abre um navegador real, coleta o estado inicial da tela, injeta mecanismos de observacao, acompanha transicoes de estado e persiste evidencias estruturadas para posterior analise por uma IA de testes exploratorios.
+
+### Unidade de observacao
+
+A unidade principal observada e o estado da tela. Cada estado representa uma leitura estruturada da interface em um determinado instante e inclui:
+
+- URL atual.
+- Titulo da pagina.
+- Snapshot de acessibilidade.
+- Lista de elementos visiveis e interativos.
+- Posicoes aproximadas dos elementos.
+- Seletores sugeridos para uso posterior em testes.
+- Contexto semantico dos elementos, como header, menu, formulario, modal, tabela ou conteudo principal.
+- Hash estrutural do estado.
+- Logs e mudancas detectadas.
+
+Essa captura e montada no nucleo do mapper, principalmente em `src/core/mapper.ts`, pela funcao `capturePageState`.
+
+### Instrumentacao com Playwright
+
+O Playwright funciona como instrumento de coleta. Ele controla um navegador Chromium real e permite observar a pagina como um usuario ou agente automatizado faria.
+
+As principais APIs usadas sao:
+
+- `chromium.launch(...)`: abre o Chromium, em modo visivel ou headless.
+- `browser.newContext(...)`: cria um contexto isolado de navegacao.
+- `context.newPage(...)`: abre a aba inicial.
+- `page.goto(...)`: navega ate a URL observada.
+- `page.waitForLoadState(...)`: aguarda carregamento inicial e estabilizacao.
+- `page.evaluate(...)`: executa codigo dentro da pagina para extrair DOM, atributos e estados.
+- `page.addInitScript(...)`: injeta codigo de observacao antes ou durante o carregamento.
+- `page.locator(...)`: localiza elementos para snapshots ARIA, exploracao e acoes.
+- `page.screenshot(...)`: captura screenshot opcional.
+- `context.on("page", ...)`: detecta novas abas e popups.
+- `page.goBack(...)`: tenta voltar quando a aba ativa sai para um dominio externo.
+
+Na arquitetura da PoC, Playwright e o mecanismo de observacao e automacao; MCP e a camada que expoe esse mecanismo para agentes.
+
+### Extracao dos elementos
+
+A extracao acontece em `src/core/extractor.ts`. O sistema usa `page.evaluate(...)` para executar um script dentro do DOM da pagina e procurar elementos relevantes para testes exploratorios, como:
+
+- `button`.
+- `a[href]`.
+- `input`.
+- `textarea`.
+- `select`.
+- Elementos com `role`.
+- Elementos com `aria-label`.
+- Elementos com `aria-expanded`.
+- Headings.
+- Dialogs.
+- Elementos com `data-testid`, `data-test` ou `data-qa`.
+
+Para cada elemento, o processo calcula ou infere:
+
+- Tag HTML.
+- Texto visivel.
+- Role explicita ou inferida.
+- Accessible name aproximado.
+- `aria-label`.
+- `id`.
+- Classe.
+- Tipo do elemento.
+- Posicao via `getBoundingClientRect()`.
+- Visibilidade via `getComputedStyle()`.
+- Se parece clicavel.
+- Se parece editavel.
+- Se esta habilitado.
+- Contexto semantico por ancestrais, como `header`, `main`, `form`, `modal`, `menu` ou `table`.
+
+Assim, a pagina visual e dinamica e convertida em um modelo observavel da interface, sem depender apenas de HTML bruto.
+
+### Seletores como evidencia reutilizavel
+
+Depois de extrair os elementos, o sistema sugere seletores pensando em testes Playwright futuros. A prioridade esta em `src/core/selectors.ts` e segue esta ordem:
+
+1. `data-testid`, `data-test`, `data-qa`.
+2. `getByRole(role, { name })`.
+3. `getByLabel(...)`.
+4. `getByPlaceholder(...)`.
+5. `getByText(...)`.
+6. `id` estavel.
+7. CSS estrutural.
+8. XPath como fallback.
+
+Com isso, o JSON nao serve apenas para descrever a pagina. Ele tambem oferece evidencias reutilizaveis para uma IA gerar testes automatizados com seletores mais robustos.
+
+### Deteccao de mudancas
+
+Para observar comportamento dinamico, o sistema injeta um `MutationObserver` usando `page.addInitScript(...)`. Esse observador registra:
+
+- Alteracoes de atributos.
+- Insercao e remocao de nos.
+- Mudancas de texto.
+- Mudancas por `history.pushState`.
+- Mudancas por `history.replaceState`.
+- Eventos `popstate`.
+
+No modo `watch`, a cada ciclo de observacao, a PoC compara:
+
+- URL anterior e URL atual.
+- Titulo anterior e titulo atual.
+- Hash do estado anterior e hash do novo estado.
+- Elementos adicionados e removidos.
+- Mudancas no snapshot ARIA.
+- Sinais de modal, menu, aba, mensagem, tabela ou lista.
+
+A classificacao dessas transicoes fica em `src/core/change-detector.ts`. Exemplos de tipos de mudanca sao `route_changed`, `modal_opened`, `menu_expanded`, `tab_changed`, `message_changed`, `table_or_list_updated`, `dom_changed` e `external_navigation_detected`.
+
+### Modo watch como observacao longitudinal
+
+No modo `watch`, o sistema faz coletas repetidas em um intervalo definido por `pollIntervalMs`.
+
+Exemplo:
+
+```powershell
+npm.cmd run watch -- --url https://academybugs.com/ --output artifacts/map.json --poll-interval-ms 500
+```
+
+Nesse exemplo, a cada 500 ms o sistema verifica se o estado observavel da interface mudou. Quando detecta uma mudanca relevante, ele:
+
+- Captura novo estado.
+- Compara com o estado anterior.
+- Registra uma transicao.
+- Atualiza `artifacts/map.json`.
+- Grava o log em `artifacts/map.log`.
+- Cria ou atualiza um JSON por URL em `artifacts/pages/`.
+
+Esse comportamento faz o `watch` funcionar como um pequeno estudo de eventos de interface ao longo do tempo.
+
+### Tratamento de abas e redirecionamentos
+
+Quando uma interacao abre nova aba ou popup, o Playwright detecta isso com:
+
+```ts
+context.on("page", ...)
+```
+
+Se a nova aba pertence a mesma origem do site observado, o sistema passa a acompanhar essa aba. Se a nova aba ou a aba atual aponta para dominio externo, a politica padrao `ignore` registra o evento e evita mapear o conteudo externo.
+
+Com `--external-navigation-policy ignore`, o comportamento e:
+
+- Registrar o redirecionamento externo no log.
+- Registrar o evento no historico JSON.
+- Nao mapear o conteudo externo.
+- Fechar a aba externa quando ela abre como popup.
+- Tentar voltar para a URL anterior quando a aba ativa e redirecionada para fora.
+
+As politicas alternativas sao `follow`, para mapear tambem o dominio externo, e `stop`, para encerrar a observacao ao detectar saida externa.
+
+### Seguranca experimental
+
+A exploracao automatica usa filtros conservadores em `src/core/safety.ts`. O sistema evita clicar em elementos com termos associados a acoes perigosas, como:
+
+- `delete`.
+- `remove`.
+- `checkout`.
+- `payment`.
+- `comprar`.
+- `pagar`.
+- `excluir`.
+- `confirmar`.
+- `finalizar`.
+- `enviar`.
+
+No modo `watch`, a interacao e manual e o sistema apenas observa. Na exploracao automatica, antes de um clique real, Playwright executa `locator.click({ trial: true })` para validar se o clique e tecnicamente possivel.
+
+### Papel do MCP
+
+O MCP nao e o mecanismo de navegacao. A navegacao e a observacao sao feitas pelo Playwright. O MCP serve como interface padronizada para agentes chamarem o sistema.
+
+O servidor MCP expoe duas ferramentas:
+
+- `map_web_page`: executa uma analise pontual e retorna o JSON.
+- `watch_web_page`: abre o navegador, observa por tempo limitado e retorna o estado final.
+
+Em termos metodologicos: Playwright e o instrumento de coleta; MCP e a interface experimental pela qual agentes solicitam e consomem a coleta.
+
+### Resumo metodologico
+
+A metodologia pode ser resumida em dez etapas:
+
+1. Inicializar um navegador real e um contexto isolado.
+2. Navegar ate a URL-alvo.
+3. Instrumentar a pagina com observadores de DOM e rota.
+4. Capturar o estado inicial estruturado.
+5. Extrair elementos relevantes e seus atributos semanticos.
+6. Gerar seletores robustos para testes futuros.
+7. Observar mudancas por polling e eventos instrumentados.
+8. Classificar transicoes de estado.
+9. Persistir mapa atual, logs e mapas por URL.
+10. Proteger a observacao contra saida nao controlada para sites externos.
+
+A principal limitacao e que a percepcao ainda e heuristica. A PoC observa DOM, acessibilidade, URL e alguns sinais visuais, mas ainda nao entende a intencao de negocio da aplicacao. Para evoluir para uma ferramenta mais robusta, os proximos passos sao adicionar um modelo formal de estados, grafo de navegacao, politicas por dominio e geracao automatica de casos de teste a partir dos mapas.
+
 ## Estrutura
 
 ```text
