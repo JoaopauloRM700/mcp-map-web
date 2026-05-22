@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "mcp-map-web": {
+      "command": "npm",
+      "args": ["run", "mcp", "--"],
+      "cwd": "D:\\Documents\\Workspace\\mcp-map-web"
+    },
+    "playwright-official": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest", "--headless", "--isolated"]
+    }
+  }
+}
