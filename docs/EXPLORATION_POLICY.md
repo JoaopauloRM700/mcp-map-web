@@ -2,6 +2,8 @@
 
 The automatic explorer is conservative by default.
 
+This policy applies to the Playwright engine. The CDP observer is passive in v1 and does not execute clicks or form submissions.
+
 ## Limits
 
 - Default max interactions: 8.
@@ -39,3 +41,4 @@ The block list includes English and Portuguese terms for deletion, purchase, pay
 - App-specific route policies.
 - Network request classification before click.
 - Replay/rollback support through isolated browser contexts.
+- Optional observer-side warnings when the human tester interacts with high-risk controls.

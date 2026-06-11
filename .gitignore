@@ -2,5 +2,6 @@ node_modules/
 .npm-cache/
 artifacts/
 dist/
+extension-dist/
 coverage/
 *.log

@@ -2,11 +2,15 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { mapWebPage, watchWebPage } from "./core/mapper.js";
+import { compareMappingFiles } from "./observer/comparison.js";
+import { ExtensionObserverServer } from "./observer/collector.js";
 
 const server = new McpServer({
   name: "mcp-map-web",
   version: "0.1.0"
 });
+
+let extensionObserverServer: ExtensionObserverServer | undefined;
 
 server.tool(
   "map_web_page",
@@ -59,6 +63,99 @@ server.tool(
         {
           type: "text",
           text: JSON.stringify(result, null, 2)
+        }
+      ]
+    };
+  }
+);
+
+server.tool(
+  "start_extension_observer_server",
+  "Start the local collector used by the open-source browser extension observer.",
+  {
+    host: z.string().optional().default("127.0.0.1"),
+    port: z.number().int().min(1).max(65535).optional().default(4370),
+    outputPath: z.string().optional().default("artifacts/extension-map.json"),
+    logPath: z.string().optional(),
+    pageMapDir: z.string().optional(),
+    writePageMaps: z.boolean().optional().default(true),
+    allowedOrigins: z.array(z.string()).optional().default(["*"])
+  },
+  async (input) => {
+    if (extensionObserverServer) {
+      await extensionObserverServer.stop();
+    }
+
+    extensionObserverServer = new ExtensionObserverServer(input);
+    const info = await extensionObserverServer.start();
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              ok: true,
+              message: "Extension observer server started. Build/load extension-dist and allow the target origin in the extension popup.",
+              ...info
+            },
+            null,
+            2
+          )
+        }
+      ]
+    };
+  }
+);
+
+server.tool(
+  "get_extension_observer_state",
+  "Return the latest state received by the browser extension observer collector.",
+  {},
+  async () => {
+    const result = extensionObserverServer?.getResult();
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(result ?? { source: "browser-extension-observer", status: "not_started_or_waiting_for_snapshot" }, null, 2)
+        }
+      ]
+    };
+  }
+);
+
+server.tool(
+  "stop_extension_observer_server",
+  "Stop the local browser extension observer collector.",
+  {},
+  async () => {
+    await extensionObserverServer?.stop();
+    extensionObserverServer = undefined;
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ ok: true, message: "Extension observer server stopped." }, null, 2)
+        }
+      ]
+    };
+  }
+);
+
+server.tool(
+  "compare_mapping_outputs",
+  "Compare a Playwright mapping JSON with a browser extension observer mapping JSON.",
+  {
+    playwrightPath: z.string().optional(),
+    extensionPath: z.string().optional()
+  },
+  async (input) => {
+    const comparison = await compareMappingFiles(input);
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(comparison, null, 2)
         }
       ]
     };

@@ -89,6 +89,7 @@ export async function mapWebPage(input: MapperOptions): Promise<MapResult> {
     const actionsAvailable = buildActionCandidates(currentState, 0);
 
     return {
+      source: "playwright",
       url: options.url,
       analyzedAt: new Date().toISOString(),
       initialState,
@@ -480,6 +481,7 @@ function buildResult(
 ): MapResult {
   const actionsAvailable = buildActionCandidates(currentState, 0);
   return {
+    source: "playwright",
     url,
     analyzedAt: new Date().toISOString(),
     initialState,
@@ -596,6 +598,7 @@ async function capturePageState(page: Page, options: NormalizedMapperOptions, la
   const screenshotPath = options.screenshots ? await captureScreenshot(page, options.artifactDir, label) : undefined;
 
   return {
+    source: "playwright",
     capturedAt: new Date().toISOString(),
     url: partialState.url,
     title: partialState.title,

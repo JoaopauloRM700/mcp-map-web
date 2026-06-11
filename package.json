@@ -7,6 +7,11 @@
   "scripts": {
     "map": "tsx src/cli.ts",
     "watch": "tsx src/cli.ts --watch --headless false --max-interactions 0 --output artifacts/live-map.json",
+    "extension:build": "tsx src/extension-build.ts",
+    "observer:server": "tsx src/observer-watch.ts",
+    "observer:watch": "tsx src/observer-watch.ts",
+    "observer:chromium": "tsx src/observer-chromium.ts",
+    "compare": "tsx src/compare.ts",
     "mcp": "tsx src/mcp-server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -5,6 +5,8 @@ The mapper returns one JSON object designed for an exploratory testing agent.
 ## Top-Level Fields
 
 - `url`: requested URL.
+- `source`: optional mapping source, currently `playwright`, `chromium-cdp`, or the legacy `browser-extension-observer`.
+- `sessionId`: optional session identifier used by the browser extension observer.
 - `analyzedAt`: ISO timestamp.
 - `initialState`: first mapped state after page load.
 - `actionsAvailable`: safe actions found in the current page model.
@@ -15,6 +17,8 @@ The mapper returns one JSON object designed for an exploratory testing agent.
 - `logs`: process logs and recoverable errors.
 
 In watch mode, the CLI also writes a text log beside the main JSON output and a per-URL map index under `pages/index.json`.
+
+In CDP observer mode, the watcher writes the same top-level shape, but `source` is `chromium-cdp` and screenshots are empty.
 
 ## Element Fields
 
@@ -38,6 +42,8 @@ In watch mode, the CLI also writes a text log beside the main JSON output and a 
 - `state`: checked, selected, expanded, pressed, current, value length, and related state.
 - `context`: semantic area such as header, menu, form, modal, card, table, sidebar, main.
 
+The extension observer does not read raw form values. Sensitive fields may omit `state.valueLength` even when editable.
+
 ## State Change Types
 
 Possible `types` values include:
@@ -54,3 +60,18 @@ Possible `types` values include:
 - `dom_changed`
 - `no_relevant_change`
 - `interaction_error`
+- `external_navigation_detected`
+- `external_navigation_ignored`
+- `returned_to_observed_site`
+
+## Comparison Output
+
+`npm run compare` returns a separate comparison JSON with:
+
+- `summary.leftElements` and `summary.rightElements`
+- `summary.commonElements`
+- `summary.onlyLeft`
+- `summary.onlyRight`
+- `summary.leftStateChanges`
+- `summary.rightStateChanges`
+- `onlyLeft`, `onlyRight`, and `common` element lists based on semantic signatures

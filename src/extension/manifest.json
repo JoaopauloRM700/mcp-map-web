@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "MCP Map Web Observer",
+  "version": "0.1.0",
+  "description": "Academic open-source observer for real-time web element mapping without Playwright.",
+  "permissions": ["activeTab", "storage", "tabs"],
+  "host_permissions": ["http://*/*", "https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "MCP Map Web Observer",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content-script.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["page-bridge.js"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ]
+}

@@ -1,6 +1,9 @@
 # Architecture
 
-The PoC is split into a reusable mapping core plus two entrypoints: CLI and MCP.
+The PoC is split into a reusable mapping core plus CLI/MCP entrypoints. It now has two mapping engines for academic comparison:
+
+- Playwright engine: active browser automation and exploration.
+- Chromium CDP observer: passive real-time observation without Playwright.
 
 ## Components
 
@@ -12,6 +15,11 @@ The PoC is split into a reusable mapping core plus two entrypoints: CLI and MCP.
 - `src/core/change-detector.ts`: compares page states and classifies context changes.
 - `src/cli.ts`: terminal interface.
 - `src/mcp-server.ts`: MCP stdio server exposing `map_web_page`.
+- `src/observer/cdp-watcher.ts`: connects to a Chromium CDP endpoint and captures live page states.
+- `src/observer/comparison.ts`: comparison helpers for Playwright and extension outputs.
+- `src/observer-watch.ts`: terminal interface for CDP live observation.
+- `src/observer-chromium.ts`: opens Chrome, Edge, or Chromium with `--remote-debugging-port`.
+- `src/compare.ts`: terminal interface for comparing mapping JSON files.
 
 ## Data Flow
 
@@ -26,12 +34,26 @@ flowchart LR
   G --> H["Final JSON"]
 ```
 
+## CDP Observer Flow
+
+```mermaid
+flowchart LR
+  A["observer:chromium"] --> B["Chromium with CDP port"]
+  B --> C["observer:watch"]
+  C --> D["Runtime.evaluate DOM snapshots"]
+  D --> E["CDP mapping JSON"]
+  E --> F["Comparison report"]
+  G["Playwright mapping JSON"] --> F
+```
+
 ## Design Choices
 
 - The mapper owns browser lifecycle so CLI and MCP behave consistently.
 - The extractor returns structured element records instead of raw HTML.
 - The explorer uses CSS/XPath only for execution, but the JSON suggests more robust locators for future tests.
 - The change detector uses several weak signals together: URL, title, element hash, ARIA snapshot, mutation count, and element diffs.
+- The CDP observer is intentionally passive: it records the page state while a human interacts, but does not execute clicks.
+- The CDP watcher writes the same agent-friendly `MapResult` shape with `source: "chromium-cdp"` so results can be compared with `source: "playwright"`.
 
 ## Out of Scope for v1
 

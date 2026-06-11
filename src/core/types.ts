@@ -13,6 +13,8 @@ export interface MapperOptions {
   };
 }
 
+export type MappingSource = "playwright" | "browser-extension-observer" | "chromium-cdp";
+
 export interface WatchOptions extends MapperOptions {
   durationMs?: number;
   pollIntervalMs?: number;
@@ -98,6 +100,9 @@ export interface MappedElement {
 }
 
 export interface PageState {
+  source?: MappingSource;
+  sessionId?: string;
+  sequence?: number;
   capturedAt: string;
   url: string;
   title: string;
@@ -163,6 +168,8 @@ export interface MapLog {
 }
 
 export interface MapResult {
+  source?: MappingSource;
+  sessionId?: string;
   url: string;
   analyzedAt: string;
   initialState: PageState;

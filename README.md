@@ -4,7 +4,11 @@ PoC em TypeScript para mapear automaticamente elementos visiveis e interativos d
 
 Esta primeira versao tambem expoe um servidor MCP leve com a ferramenta `map_web_page`, para que agentes possam solicitar o mesmo mapeamento sem depender diretamente do CLI.
 
+O projeto agora tambem inclui uma alternativa academica open-source sem Playwright: observacao por Chrome DevTools Protocol (CDP), usando um Chromium aberto com `--remote-debugging-port`. A abordagem Playwright continua existindo como baseline para comparacao.
+
 ## O que a PoC faz
+
+### Motor Playwright
 
 - Recebe uma URL publica sem login.
 - Abre a pagina com Chromium via Playwright.
@@ -15,6 +19,16 @@ Esta primeira versao tambem expoe um servidor MCP leve com a ferramenta `map_web
 - Clica de forma conservadora em alguns elementos seguros.
 - Registra historico de mudancas de estado.
 - Gera JSON claro para agentes de testes exploratorios.
+
+### Motor CDP sem Playwright
+
+- Funciona sem Playwright e sem automacao externa do navegador.
+- Observa paginas publicadas por meio do Chrome DevTools Protocol nativo do Chromium.
+- Nao exige extensao nem configuracao manual de dominios.
+- Usa `Runtime.evaluate` via CDP para executar leitura do DOM na aba observada.
+- Faz snapshots periodicos, por padrao a cada 500 ms.
+- Gera JSON com `source: "chromium-cdp"` para comparacao com o JSON `source: "playwright"`.
+- Nao executa cliques automaticos na v1; a interacao e manual e a observacao e passiva.
 
 ## Metodologia de mapeamento
 
@@ -190,10 +204,11 @@ No modo `watch`, a interacao e manual e o sistema apenas observa. Na exploracao 
 
 O MCP nao e o mecanismo de navegacao. A navegacao e a observacao sao feitas pelo Playwright. O MCP serve como interface padronizada para agentes chamarem o sistema.
 
-O servidor MCP expoe duas ferramentas:
+O servidor MCP expoe ferramentas para o motor Playwright:
 
 - `map_web_page`: executa uma analise pontual e retorna o JSON.
 - `watch_web_page`: abre o navegador, observa por tempo limitado e retorna o estado final.
+- `compare_mapping_outputs`: compara JSONs gerados pelo Playwright e pelo mapeador alternativo.
 
 Em termos metodologicos: Playwright e o instrumento de coleta; MCP e a interface experimental pela qual agentes solicitam e consomem a coleta.
 
@@ -220,9 +235,13 @@ A principal limitacao e que a percepcao ainda e heuristica. A PoC observa DOM, a
 AGENTS.md
 README.md
 docs/
+  SDD_MESTRADO.md
 src/
   cli.ts
+  compare.ts
+  extension-build.ts
   mcp-server.ts
+  observer-server.ts
   core/
     change-detector.ts
     explorer.ts
@@ -231,6 +250,16 @@ src/
     safety.ts
     selectors.ts
     types.ts
+  extension/
+    background.ts
+    content-script.ts
+    manifest.json
+    page-bridge.ts
+    popup.html
+    popup.ts
+  observer/
+    collector.ts
+    comparison.ts
 tests/
 ```
 
@@ -332,6 +361,61 @@ Sequencia para testar:
 5. Abra ou monitore `artifacts/live-map.json`.
 6. Pare com `Ctrl+C` ou feche o navegador.
 
+## Modo CDP sem Playwright
+
+Use este modo quando quiser observar um site ja publicado sem Playwright e sem extensao. O projeto abre Chrome, Edge ou Chromium com o protocolo nativo Chrome DevTools Protocol habilitado por `--remote-debugging-port`, e o watcher se conecta a essa aba para extrair o DOM a cada intervalo.
+
+### 1. Abra o Chromium observado
+
+```powershell
+npm.cmd run observer:chromium -- --url https://projects.ultimateqa.com/
+```
+
+Esse comando nao usa Playwright para automatizar a pagina. Ele apenas abre Chrome, Edge ou Chromium com:
+
+```text
+--remote-debugging-port=9222
+```
+
+e um perfil isolado em:
+
+```text
+artifacts/observer-browser-profile
+```
+
+### 2. Inicie o watch CDP
+
+```powershell
+npm.cmd run observer:watch -- --url https://projects.ultimateqa.com/ --output artifacts/ultimateqa-cdp-map.json --poll-interval-ms 500
+```
+
+O watcher atualiza:
+
+```text
+artifacts/ultimateqa-cdp-map.json
+artifacts/ultimateqa-cdp-map.log
+artifacts/cdp-pages/index.json
+artifacts/cdp-pages/<mapa-por-url>.json
+```
+
+Quando o watcher recebe o snapshot inicial ou uma mudanca relevante, o terminal mostra uma linha com URL, total de elementos, delta de elementos e redirecionamento quando houver.
+
+### 3. Compare Playwright vs CDP
+
+Depois de gerar um mapa Playwright e um mapa CDP:
+
+```powershell
+npm.cmd run compare -- --playwright artifacts/map.json --cdp artifacts/ultimateqa-cdp-map.json --output artifacts/comparison.json
+```
+
+O comparador resume:
+
+- elementos comuns;
+- elementos vistos apenas pelo Playwright;
+- elementos vistos apenas pelo CDP;
+- quantidade de mudancas de estado;
+- quantidade de candidatos de teste.
+
 ## Execucao via MCP
 
 Inicie o servidor:
@@ -372,6 +456,19 @@ Tambem existe a ferramenta MCP `watch_web_page`. Ela abre um browser visivel e o
 
 Veja `.mcp.example.json` para um exemplo de configuracao deste servidor e do Playwright MCP oficial.
 
+Ferramentas MCP adicionais para a extensao:
+
+```json
+{
+  "host": "127.0.0.1",
+  "port": 4370,
+  "outputPath": "artifacts/extension-map.json",
+  "allowedOrigins": ["https://example.com"]
+}
+```
+
+Use `start_extension_observer_server` para iniciar o collector, carregue a extensao no navegador, autorize o dominio e depois consulte `get_extension_observer_state`.
+
 ## Exemplo resumido de JSON
 
 ```json
@@ -404,6 +501,8 @@ Isso e tecnicamente possivel com Playwright e MCP. Playwright fornece navegacao 
 
 O Playwright MCP oficial tambem e util quando um agente precisa controlar o browser diretamente por snapshots de acessibilidade. Esta PoC faz algo complementar: gera um artefato JSON persistente, compacto e orientado a testes exploratorios.
 
+A alternativa por extensao tambem e tecnicamente possivel sem Playwright porque usa primitivas padronizadas do proprio navegador. Ela e mais adequada para observacao passiva em tempo real de sites ja publicados. Em contrapartida, ela nao controla o navegador nem possui a mesma capacidade de automacao, isolamento e screenshots do Playwright.
+
 ## Limitacoes da PoC
 
 - Nao faz login nem manipula credenciais.
@@ -412,6 +511,8 @@ O Playwright MCP oficial tambem e util quando um agente precisa controlar o brow
 - Mudancas visuais complexas podem nao aparecer como DOM relevante.
 - Shadow DOM fechado, canvas e iframes cross-origin exigem tratamento adicional.
 - A exploracao automatica e propositalmente conservadora.
+- A extensao nao consegue inspecionar conteudo protegido por politicas do navegador, como iframes cross-origin.
+- A extensao depende de instalacao local em modo desenvolvedor e autorizacao do dominio.
 
 ## Proximos passos
 
@@ -420,6 +521,8 @@ O Playwright MCP oficial tambem e util quando um agente precisa controlar o brow
 - Persistir mapas por rota e comparar versoes ao longo do tempo.
 - Integrar traces, rede e console em uma linha do tempo unica.
 - Adicionar uma camada de agente que consome o JSON e gera testes Playwright.
+- Evoluir a extensao para gerar grafo de estados e metricas comparativas de cobertura.
+- Criar fixture academica para comparar quantitativamente Playwright vs extensao local.
 - Usar CodeRabbit em um repositorio Git para revisar seguranca, robustez e manutencao.
 
 ## Validacao
