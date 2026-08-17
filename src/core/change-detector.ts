@@ -1,20 +1,8 @@
-import { hashString } from "./selectors.js";
+import { canonicalizeState, normalizeRoute } from "./state-abstraction.js";
 import type { PageState, RuntimeMutation, StateChange } from "./types.js";
 
 export function createStateHash(state: Pick<PageState, "url" | "title" | "elements" | "ariaSnapshot">): string {
-  const elementSignature = state.elements
-    .map((element) =>
-      [
-        element.tag,
-        element.role ?? "",
-        element.accessibleName ?? "",
-        element.text ?? "",
-        element.context ?? "",
-        JSON.stringify(element.state)
-      ].join(":")
-    )
-    .join("|");
-  return hashString([state.url, state.title, state.ariaSnapshot ?? "", elementSignature].join("\n"));
+  return canonicalizeState(state).key;
 }
 
 export function detectStateChange(
@@ -50,12 +38,12 @@ export function detectStateChange(
 }
 
 export function hasRelevantChange(before: PageState, after: PageState): boolean {
-  return before.url !== after.url || before.title !== after.title || before.domHash !== after.domHash;
+  return before.domHash !== after.domHash;
 }
 
 function classifyChange(before: PageState, after: PageState, elementsAdded: number, elementsRemoved: number): string[] {
   const types = new Set<string>();
-  if (before.url !== after.url) types.add("route_changed");
+  if (normalizeRoute(before.url) !== normalizeRoute(after.url)) types.add("route_changed");
   if (before.title !== after.title) types.add("title_changed");
 
   const beforeModalCount = countContext(before, "modal");

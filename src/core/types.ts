@@ -103,6 +103,7 @@ export interface PageState {
   source?: MappingSource;
   sessionId?: string;
   sequence?: number;
+  stability?: StateStability;
   capturedAt: string;
   url: string;
   title: string;
@@ -112,6 +113,8 @@ export interface PageState {
   elements: MappedElement[];
   screenshotPath?: string;
 }
+
+export type StateStability = "stable" | "unstable" | "unknown";
 
 export interface ActionCandidate {
   elementId: string;

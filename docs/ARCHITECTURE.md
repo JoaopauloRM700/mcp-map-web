@@ -8,6 +8,7 @@ The PoC is split into a reusable mapping core plus CLI/MCP entrypoints. It now h
 ## Components
 
 - `src/core/mapper.ts`: orchestrates browser launch, navigation, state capture, exploration, and final JSON assembly.
+- `src/core/exploration-graph.ts`: stores session-scoped state nodes, transition edges, action attempts, frontiers, cycles, and predecessor paths.
 - `src/core/extractor.ts`: reads the page and returns visible/interface elements with metadata.
 - `src/core/selectors.ts`: builds robust Playwright selector suggestions.
 - `src/core/safety.ts`: blocks dangerous or high-risk actions.
@@ -20,6 +21,7 @@ The PoC is split into a reusable mapping core plus CLI/MCP entrypoints. It now h
 - `src/observer-watch.ts`: terminal interface for CDP live observation.
 - `src/observer-chromium.ts`: opens Chrome, Edge, or Chromium with `--remote-debugging-port`.
 - `src/compare.ts`: terminal interface for comparing mapping JSON files.
+- `docs/GRAPH_MODEL.md`: formal specification of the observation graph and state equivalence used by the future memory layer.
 
 ## Data Flow
 
