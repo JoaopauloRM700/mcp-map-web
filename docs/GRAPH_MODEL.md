@@ -16,7 +16,7 @@ The document separates three levels that should not be conflated:
 2. **Implementation structure:** an attributed directed multigraph stored for a session
 3. **Evaluation view:** projections of the graph used to measure state, transition, and functional coverage
 
-The current repository already provides part of the perception layer through `PageState`, extracted elements, accessibility snapshots, state-change records, Playwright, and the passive CDP observer. The graph specified here is the next layer; it is not yet an implementation contract.
+The current repository provides the perception layer through `PageState`, extracted elements, accessibility snapshots, state-change records, Playwright, CDP, and the browser extension observer. The graph is implemented as a shared session-memory contract at the boundary of these internal sources.
 
 The main project documents are [the architecture description](./ARCHITECTURE.md), [the output schema](./OUTPUT_SCHEMA.md), [the exploration policy](./EXPLORATION_POLICY.md), and [the master’s design document](./SDD_MESTRADO.md).
 
@@ -151,6 +151,21 @@ The attempt log (Q_k) records proposed, authorized, blocked, failed, and execute
 - oracle and evidence references.
 
 This log is necessary for measuring blocked actions, repeated proposals, unsafe-action prevention, and policy cost. It is separate from the transition graph because not every attempted action changes the observed state.
+
+### Element and interaction memory
+
+The implementation keeps two auxiliary session indexes alongside states, edges, and attempts:
+
+- `elements` aggregates canonical element signatures across all observed states, retaining the first state, last state, number of observations, and the states in which each signature appeared;
+- `interactions` retains both transition-linked records and observed events that did not produce a state change, such as focus, input, click, change, submit, or route events.
+
+Each interaction carries an origin: `automated` for actions executed by the active explorer, `manual` for events observed while a human operates the Playwright watch or extension, and `passive` for CDP or non-causal page observations. The origin is evidence provenance; it does not by itself prove that an event caused a subsequent state change.
+
+This separation gives a future intelligent agent reusable memory without conflating three distinct facts: an element was visible, an interaction event was observed, and a transition was captured after that event.
+
+An interaction is also an event-level evidence record. Its `sequence` provides a total order within the session, while its metadata preserves target semantics, pointer coordinates, target area, mouse button and click count, keyboard information, input state, and the configured value-capture policy. For an active Playwright action, `eventTrace` retains the low-level events observed around the action. This supports replay analysis and functional exercise coverage without claiming that every observed event caused the next state.
+
+Input values are intentionally policy-bound. Non-sensitive text can be retained for functional evaluation when `captureInputValues` is enabled; sensitive fields and their incremental input data are masked, and disabled capture removes raw text while retaining length and structural metadata.
 
 ### Graph invariants
 
@@ -402,6 +417,30 @@ The URL-only graph was rejected because route identity does not represent modal,
 | Mitigation | Reuse the existing `PageState` shape as an input adapter and test the graph independently with fixtures |
 | Status | Proposed |
 
+### D-007 — Keep the state graph and the decision history tree as separate projections
+
+| Item | Record |
+| --- | --- |
+| Question | Should exploratory decisions be represented as the same tree as application states? |
+| Decision | Keep the application model as a rooted attributed directed multigraph and represent one run as an ordered history tree over decisions, observations, and backtracks |
+| Rationale | The graph merges equivalent states and preserves cycles; the tree preserves temporal context, selected alternatives, rationale, and branch history |
+| Risk | Two projections may appear inconsistent when the same state occurs at several tree positions |
+| Mitigation | Store explicit state IDs in tree nodes, decision/edge references, append-only history, and documented projection semantics |
+| Status | Implemented provisionally |
+
+The decision tree is not a claim that the web application is acyclic. It is a history tree, also called an unfolding or trajectory tree. If future policies must represent all possible environment outcomes, an AND-OR search-tree projection may be added without replacing the state graph.
+
+### D-008 — Make backtracking append-only
+
+| Item | Record |
+| --- | --- |
+| Question | How can the agent return to an earlier decision without corrupting evidence? |
+| Decision | Record a backtrack event with source, target, replay path, actor, mode, and reason; move the exploration cursor without deleting states or edges |
+| Rationale | Preserves the complete experimental trajectory and enables recovery and replay metrics |
+| Risk | A logical return may be mistaken for a confirmed browser return |
+| Mitigation | Distinguish `mode = logical` from `mode = browser`; only a browser adapter may emit confirmed browser backtracking |
+| Status | Logical mode implemented; browser confirmation pending |
+
 ## ⚠️ Threats to validity
 
 The following threats must be carried into the article and evaluation protocol:
@@ -443,6 +482,13 @@ These questions are intentionally left open while the literature review continue
 | 2026-08-17 | 0.1-impl | Added focused tests for volatile identifiers, tracking parameters, accessibility references, ordering, meaningful changes, and unstable observations | Provide executable evidence for the equivalence definition |
 | 2026-08-17 | 0.2-impl | Implemented session-scoped graph nodes, transition edges, action attempts, frontiers, cycles, and predecessor paths in `src/core/exploration-graph.ts` | Make graph memory executable without coupling it to browser execution or policy selection |
 | 2026-08-17 | 0.2-impl | Added six graph tests covering root creation, deduplication, new states, parallel edges, self-loops, blocked attempts, frontier updates, and ancestor-return cycles | Provide executable evidence for the graph invariants |
+| 2026-08-26 | 0.3-impl | Connected active Playwright exploration to `ExplorationGraph` and exposed `explorationGraph` in `MapResult` | Make the trajectory memory observable in real mapping artifacts |
+| 2026-08-26 | 0.3-impl | Recorded successful clicks as transition edges and failed clicks as action attempts without edges | Preserve the distinction between application behavior and execution failure |
+| 2026-08-26 | 0.4-impl | Added a shared graph session for active actions, manual watch/extension events, and passive CDP observations | Give all internal collection paths one comparable trajectory and memory contract |
+| 2026-08-26 | 0.4-impl | Added aggregated element memory and explicit interaction records, including events without state changes | Preserve reusable element history and human interaction evidence for the future intelligent agent |
+| 2026-08-26 | 0.5-impl | Added decision records, an append-only history, an ordered decision tree, logical backtracking records, and coverage projections | Preserve decision provenance and make recovery and exploration efficiency measurable |
+| 2026-08-26 | 0.5-impl | Added CDP capture for selected human DOM events and separated observation-only frontiers from action frontiers | Avoid labeling passive polling as an agent decision or an unexplored action frontier |
+| 2026-08-26 | 0.6-impl | Added ordered event metadata for clicks, pointer, keyboard, focus, input, and change interactions with configurable non-sensitive text capture | Preserve reproducible functional interaction evidence while preventing sensitive input leakage |
 
 Future changes should append a row here and update the decision record that motivated the change.
 
@@ -460,8 +506,22 @@ The version 0.1 formal definition is currently mapped to the repository as follo
 | Transition memory | `recordTransition()` and `TransitionEdge` | New-state, known-state, self-loop, parallel-edge, and cycle tests |
 | Attempt memory | `recordActionAttempt()` and `ActionAttempt` | Blocked-action test; blocked attempts create no transition edges |
 | Frontier and paths | `frontier`, `markStateExplored()`, and `getStatePath()` | Frontier and path assertions in graph tests |
+| Shared graph session | `createGraphSession()` adapts automated actions and manual/passive observations | `tests/graph-session.test.ts` |
+| Explorer integration | `explorePage()` updates `ExplorationGraph` and `mapWebPage()` emits it in `MapResult` | `tests/explorer-graph-integration.test.ts` |
+| Playwright watch memory | `watchWebPage()` records observed page events and state transitions | `tests/mapper.integration.test.ts` |
+| CDP memory | `watchChromiumCdp()` records passive snapshot transitions | `tests/cdp-watcher.test.ts` |
+| Extension memory | `ExtensionObserverServer` records snapshots and interaction events | `tests/observer-collector.test.ts` |
+| Element memory | `ExplorationGraph.elements` and `elementIdsByKey` aggregate canonical elements by state | `tests/graph-session.test.ts` |
+| Interaction memory | `ExplorationGraph.interactions` retains transitions and no-change events | `tests/graph-session.test.ts`, `tests/observer-collector.test.ts` |
+| Detailed event evidence | `InteractionRecord.sequence` and `metadata` preserve click, pointer, keyboard, input, coordinates, target area, and event traces | `tests/functionality-memory.test.ts`, `tests/observer-collector.test.ts`, browser integration |
+| Decision memory | `ExplorationGraph.decisions` stores actor, policy, alternatives, rationale, and outcomes | `tests/graph-history.test.ts` |
+| Decision history tree | `ExplorationGraph.decisionTree` stores ordered run context and repeated state references | `tests/graph-history.test.ts` |
+| Append-only history | `ExplorationGraph.history` orders decision, observation, and backtrack entries | `tests/graph-history.test.ts` |
+| Logical backtracking | `GraphSession.backtrackTo()` stores replay paths and moves the logical cursor | `tests/graph-history.test.ts` |
+| Coverage projection | `refreshCoverage()` stores observed/executed states and edges, routes, elements, decisions, repetitions, and recovery counts | `tests/graph-history.test.ts` |
+| CDP human event capture | `Runtime.evaluate` listeners capture selected event metadata without raw values | `tests/cdp-watcher.test.ts` and manual DemoQA artifact |
 
-This implementation creates session-scoped graph memory but does not yet connect it to the automatic explorer, policy selection, browser execution, coverage projections, persistence across sessions, or LLM decision-making.
+This implementation creates session-scoped graph memory for every internal mapping path. It now persists decision records, an ordered history tree, logical backtracking records, and coverage projections. It still does not implement adaptive graph-frontier search, browser-confirmed replay/backtracking, a controlled functional-feature denominator, persistence across sessions, or LLM decision-making. Active actions are labeled `automated`, human events observed by Playwright watch, CDP, and the extension are labeled `manual`, and non-causal page changes are labeled `passive`. The current active policy is labeled `safe-sequential-v0` because it records graph memory while preserving the existing safe candidate order.
 
 ## 🔗 Provisional research basis
 
@@ -477,4 +537,4 @@ These links are working references, not a substitute for the bibliography and so
 
 ---
 
-_Last updated: 2026-08-17._
+_Last updated: 2026-08-26._

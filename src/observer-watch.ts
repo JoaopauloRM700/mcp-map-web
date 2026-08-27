@@ -71,6 +71,10 @@ function parseArgs(argv: string[]): CliOptions {
         options.writePageMaps = parseBoolean(requireValue(arg, next));
         index += 1;
         break;
+      case "--capture-input-values":
+        options.captureInputValues = parseBoolean(requireValue(arg, next));
+        index += 1;
+        break;
       case "--poll-interval-ms":
         options.pollIntervalMs = Number(requireValue(arg, next));
         index += 1;
@@ -116,6 +120,7 @@ Options:
   --log, --log-path      Text log path. Default: beside output.
   --page-map-dir         Per-URL map directory. Default: beside output under cdp-pages/.
   --write-page-maps      true or false. Default: true.
+  --capture-input-values true or false. Captures non-sensitive text input. Default: true.
   --poll-interval-ms     Snapshot interval. Default: 500.
   --duration-ms          Watch duration. Default: 0, meaning until Ctrl+C.
 `);

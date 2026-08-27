@@ -12,11 +12,12 @@
     "observer:watch": "tsx src/observer-watch.ts",
     "observer:chromium": "tsx src/observer-chromium.ts",
     "compare": "tsx src/compare.ts",
+    "graph:view": "tsx src/graph-viewer.ts",
     "mcp": "tsx src/mcp-server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:browser": "vitest run tests/mapper.integration.test.ts"
+    "test:browser": "vitest run tests/mapper.integration.test.ts tests/cdp-watcher.integration.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

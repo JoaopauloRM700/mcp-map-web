@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Grafo de exploracao</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="rail" aria-label="Resumo da sessao">
+        <div class="brand-mark" aria-hidden="true">G</div>
+        <div class="rail-title">
+          <span class="eyebrow">MCP Map Web</span>
+          <strong>Grafo de exploracao</strong>
+        </div>
+        <div class="rail-section">
+          <span class="rail-label">Fonte</span>
+          <strong id="source-value">Aguardando JSON</strong>
+          <span id="file-value" class="muted">Nenhum arquivo carregado</span>
+        </div>
+        <div class="rail-section rail-note">
+          <span class="rail-label">Memoria</span>
+          <p>Estados observaveis, elementos canonicos e interacoes da sessao.</p>
+        </div>
+        <div class="rail-status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connection-status">Conectando</span>
+        </div>
+      </aside>
+
+      <div class="main-shell">
+        <header class="topbar">
+          <div>
+            <span class="section-label">Exploration graph</span>
+            <h1>Mapa de estados</h1>
+          </div>
+          <div class="stats" aria-label="Contadores do grafo">
+            <div class="stat"><span>Estados</span><strong id="stat-states">-</strong></div>
+            <div class="stat"><span>Transicoes</span><strong id="stat-transitions">-</strong></div>
+            <div class="stat"><span>Elementos</span><strong id="stat-elements">-</strong></div>
+            <div class="stat"><span>Interacoes</span><strong id="stat-interactions">-</strong></div>
+          </div>
+        </header>
+
+        <section class="toolbar" aria-label="Filtros e controles">
+          <label class="search-control">
+            <span class="control-icon" aria-hidden="true">/</span>
+            <span class="sr-only">Buscar estado</span>
+            <input id="search-input" type="search" placeholder="Buscar por rota, titulo ou ID" autocomplete="off">
+          </label>
+          <label class="select-control">
+            <span>Origem</span>
+            <select id="origin-filter">
+              <option value="all">Todas</option>
+              <option value="automated">Automatica</option>
+              <option value="manual">Manual</option>
+              <option value="passive">Passiva</option>
+            </select>
+          </label>
+          <label class="select-control">
+            <span>Visao</span>
+            <select id="view-mode">
+              <option value="graph">Grafo de estados</option>
+              <option value="tree">Arvore de decisoes</option>
+            </select>
+          </label>
+          <label class="select-control">
+            <span>Resultado</span>
+            <select id="outcome-filter">
+              <option value="all">Todos</option>
+              <option value="new_state">Novo estado</option>
+              <option value="known_state">Estado conhecido</option>
+              <option value="no_change">Sem mudanca</option>
+            </select>
+          </label>
+          <div class="toolbar-spacer"></div>
+          <button id="zoom-out" class="icon-button" type="button" title="Reduzir zoom" aria-label="Reduzir zoom">-</button>
+          <button id="zoom-level" class="zoom-readout" type="button" title="Ajustar ao canvas" aria-label="Ajustar ao canvas">100%</button>
+          <button id="zoom-in" class="icon-button" type="button" title="Aumentar zoom" aria-label="Aumentar zoom">+</button>
+          <button id="fit-graph" class="secondary-button" type="button" title="Ajustar grafo ao canvas">Ajustar</button>
+          <label class="file-button secondary-button" title="Carregar outro JSON local">
+            Abrir JSON
+            <input id="file-input" type="file" accept="application/json,.json">
+          </label>
+        </section>
+
+        <main class="workspace">
+          <section class="graph-panel" aria-label="Visualizacao do grafo">
+            <div class="panel-heading">
+              <div>
+                <span class="section-label">Memoria de navegacao</span>
+                <h2 id="graph-heading-title">Estados e transicoes</h2>
+              </div>
+              <span id="graph-status" class="panel-status">Aguardando dados</span>
+            </div>
+            <div id="graph-empty" class="graph-empty" hidden>
+              <strong id="graph-empty-title">Nenhum grafo carregado</strong>
+              <span id="graph-empty-message">Inicie o servidor com --input apontando para um JSON.</span>
+            </div>
+            <div id="graph-viewport" class="graph-viewport">
+              <svg id="graph-svg" role="img" aria-label="Grafo de estados da sessao" tabindex="0">
+                <defs>
+                  <marker id="arrow-automated" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+                    <path d="M0,0 L8,4 L0,8 z" fill="#087f75"></path>
+                  </marker>
+                  <marker id="arrow-manual" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+                    <path d="M0,0 L8,4 L0,8 z" fill="#b86b00"></path>
+                  </marker>
+                  <marker id="arrow-passive" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+                    <path d="M0,0 L8,4 L0,8 z" fill="#517aa8"></path>
+                  </marker>
+                  <marker id="arrow-unknown" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+                    <path d="M0,0 L8,4 L0,8 z" fill="#667085"></path>
+                  </marker>
+                </defs>
+                <g id="graph-transform">
+                  <g id="links-layer"></g>
+                  <g id="nodes-layer"></g>
+                </g>
+              </svg>
+              <div class="canvas-hint">Arraste o canvas ou use as barras para navegar. Use a roda do mouse para zoom.</div>
+            </div>
+          </section>
+
+          <aside id="inspector" class="inspector" aria-label="Inspetor do grafo">
+            <div class="inspector-empty">
+              <span class="empty-mark" aria-hidden="true">+</span>
+              <strong>Selecione um estado</strong>
+              <span>Os detalhes da memoria aparecerao aqui.</span>
+            </div>
+          </aside>
+        </main>
+
+        <footer class="legend">
+          <span class="legend-title">Origem</span>
+          <span><i class="legend-dot automated"></i>Automatica</span>
+          <span><i class="legend-dot manual"></i>Manual</span>
+          <span><i class="legend-dot passive"></i>Passiva</span>
+          <span class="legend-divider"></span>
+          <span class="legend-title">Resultado</span>
+          <span><i class="legend-line solid"></i>Novo/conhecido</span>
+          <span><i class="legend-line dashed"></i>Sem mudanca</span>
+          <span class="legend-spacer"></span>
+          <span id="last-updated" class="muted">Sem atualizacao</span>
+        </footer>
+      </div>
+    </div>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

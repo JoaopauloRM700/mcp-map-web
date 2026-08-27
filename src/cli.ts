@@ -78,6 +78,10 @@ function parseArgs(argv: string[]): CliOptions {
         options.screenshots = parseBoolean(requireValue(arg, next));
         index += 1;
         break;
+      case "--capture-input-values":
+        options.captureInputValues = parseBoolean(requireValue(arg, next));
+        index += 1;
+        break;
       case "--headless":
         options.headless = parseBoolean(requireValue(arg, next));
         index += 1;
@@ -154,6 +158,8 @@ Options:
   --max-interactions    Maximum safe clicks. Default: 8.
   --depth               Exploration depth. Default: 1.
   --screenshots         true or false. Default: false.
+  --capture-input-values
+                        true or false. Captures non-sensitive text input. Default: true.
   --headless            true or false. Default: true.
   --timeout-ms          Navigation timeout. Default: 30000.
   --output, -o          Optional JSON output path.

@@ -163,6 +163,31 @@ Nesse exemplo, a cada 500 ms o sistema verifica se o estado observavel da interf
 
 Esse comportamento faz o `watch` funcionar como um pequeno estudo de eventos de interface ao longo do tempo.
 
+O `watch` tambem constroi `explorationGraph`. Mudancas observadas entram como transicoes com origem `passive`; eventos de ponteiro, clique, foco, teclado, entrada, alteracao e submissao observados na pagina sao preservados como interacoes `manual`. Por padrao, texto de campos nao sensiveis tambem e preservado para avaliacao funcional; campos sensiveis sao mascarados. Para registrar apenas estrutura e comprimento, use `--capture-input-values false`.
+
+Exemplo com historico detalhado sem persistir texto de entrada:
+
+```bash
+npm run watch -- --url https://example.com --capture-input-values false --output artifacts/live-map.json
+```
+
+Durante essa coleta, o grafo deriva uma memoria de funcionalidades por pagina a partir dos elementos acionaveis e editaveis. Cada funcionalidade comeca como `unverified`; quando uma interacao humana ou acao autorizada e associada ao elemento, um registro append-only em `functionalityChecks` marca a funcionalidade como `verified`. Ao mudar de rota, `pageExplorations` salva o status da pagina anterior (`explored` ou `partially_explored`) e inicia a nova pagina como `in_progress`. Essa verificacao representa cobertura de exercicio da interacao, nao uma garantia de ausencia de defeitos.
+
+### Visualizacao do grafo
+
+O grafo pode ser demonstrado em uma interface local interativa. O visualizador aceita qualquer JSON produzido pelos caminhos internos que contenha `explorationGraph`, incluindo Playwright ativo, `watch`, Chromium CDP e observador da extensao:
+
+```bash
+npm run graph:view -- --input artifacts/map.json
+npm run graph:view -- --input artifacts/live-map.json
+npm run graph:view -- --input artifacts/cdp-map.json
+npm run graph:view -- --input artifacts/extension-map.json
+```
+
+Abra a URL exibida no terminal. A interface mostra estados, transicoes, elementos canonicos, tentativas e interacoes. As cores distinguem origem automatica, manual e passiva; o tracejado indica transicoes sem mudanca. O arquivo e lido novamente a cada ciclo, permitindo acompanhar um JSON enquanto o modo `watch` ou o observador da extensao ainda esta ativo.
+
+Tambem e possivel carregar outro JSON pelo botao `Abrir JSON` da interface. O visualizador nao modifica o artefato de entrada.
+
 ### Tratamento de abas e redirecionamentos
 
 Quando uma interacao abre nova aba ou popup, o Playwright detecta isso com:
@@ -210,7 +235,7 @@ O servidor MCP expoe ferramentas para o motor Playwright:
 - `watch_web_page`: abre o navegador, observa por tempo limitado e retorna o estado final.
 - `compare_mapping_outputs`: compara JSONs gerados pelo Playwright e pelo mapeador alternativo.
 
-Em termos metodologicos: Playwright e o instrumento de coleta; MCP e a interface experimental pela qual agentes solicitam e consomem a coleta.
+Em termos metodologicos: Playwright e o instrumento de coleta; MCP e a interface experimental pela qual agentes solicitam e consomem a coleta. Todos os caminhos internos constroem a mesma memoria de sessao. O grafo mantem estados, transicoes, tentativas, eventos e elementos observados, distinguindo as origens `automated`, `manual` e `passive` para uso futuro por um agente inteligente.
 
 ### Resumo metodologico
 
@@ -227,7 +252,7 @@ A metodologia pode ser resumida em dez etapas:
 9. Persistir mapa atual, logs e mapas por URL.
 10. Proteger a observacao contra saida nao controlada para sites externos.
 
-A principal limitacao e que a percepcao ainda e heuristica. A PoC observa DOM, acessibilidade, URL e alguns sinais visuais, mas ainda nao entende a intencao de negocio da aplicacao. Para evoluir para uma ferramenta mais robusta, os proximos passos sao adicionar um modelo formal de estados, grafo de navegacao, politicas por dominio e geracao automatica de casos de teste a partir dos mapas.
+A principal limitacao e que a percepcao ainda e heuristica. A PoC observa DOM, acessibilidade, URL e alguns sinais visuais, e ja registra estados, transicoes, eventos, elementos e tentativas no grafo de sessao. Para evoluir para uma ferramenta mais robusta, os proximos passos sao adicionar politicas por dominio, busca pela fronteira do grafo, retrocesso e geracao automatica de casos de teste a partir das memorias.
 
 ## Estrutura
 
@@ -365,10 +390,24 @@ Sequencia para testar:
 
 Use este modo quando quiser observar um site ja publicado sem Playwright e sem extensao. O projeto abre Chrome, Edge ou Chromium com o protocolo nativo Chrome DevTools Protocol habilitado por `--remote-debugging-port`, e o watcher se conecta a essa aba para extrair o DOM a cada intervalo.
 
+### Configuracao dos navegadores
+
+Os caminhos locais podem ser mantidos em `config/browser-paths.json`. O repositorio inclui `config/browser-paths.example.json` como modelo, e o arquivo local e ignorado pelo Git.
+
+```json
+{
+  "chrome": "/usr/bin/google-chrome",
+  "edge": "/usr/bin/microsoft-edge",
+  "chromium": "/usr/bin/chromium"
+}
+```
+
+O detector usa esta prioridade: `--browser-path`, `CHROME_PATH`/`EDGE_PATH`, `config/browser-paths.json` e caminhos padrao do sistema. Para usar outro arquivo de configuracao, defina `BROWSER_PATHS_FILE`.
+
 ### 1. Abra o Chromium observado
 
-```powershell
-npm.cmd run observer:chromium -- --url https://projects.ultimateqa.com/
+```bash
+npm run observer:chromium -- --url https://projects.ultimateqa.com/
 ```
 
 Esse comando nao usa Playwright para automatizar a pagina. Ele apenas abre Chrome, Edge ou Chromium com:
@@ -385,8 +424,8 @@ artifacts/observer-browser-profile
 
 ### 2. Inicie o watch CDP
 
-```powershell
-npm.cmd run observer:watch -- --url https://projects.ultimateqa.com/ --output artifacts/ultimateqa-cdp-map.json --poll-interval-ms 500
+```bash
+npm run observer:watch -- --url https://projects.ultimateqa.com/ --output artifacts/ultimateqa-cdp-map.json --poll-interval-ms 500
 ```
 
 O watcher atualiza:
@@ -399,6 +438,12 @@ artifacts/cdp-pages/<mapa-por-url>.json
 ```
 
 Quando o watcher recebe o snapshot inicial ou uma mudanca relevante, o terminal mostra uma linha com URL, total de elementos, delta de elementos e redirecionamento quando houver.
+
+O JSON CDP tambem contem `explorationGraph`, com transicoes `observation/passive`, memoria agregada dos elementos vistos e memoria de funcionalidades por pagina. Como o CDP e passivo, ele nao registra cliques automaticos; cliques manuais observados pelo CDP podem gerar `functionalityChecks` verificados quando o alvo e correlacionado com o mapa atual.
+
+O CDP preserva em `explorationGraph.interactions` a ordem dos eventos, o alvo, coordenadas, area de clique, botao e quantidade de cliques, modificadores, teclado, entradas e o rastro de eventos. Use `--capture-input-values false` para nao persistir texto nao sensivel.
+
+O historico detalhado agora tambem pode conter `decisions`, `decisionTree`, `history`, `backtracks`, `coverage`, `functionalities`, `pageExplorations`, `functionalityChecks` e `pageHistory`. Consulte [o modelo de decisoes e cobertura](docs/DECISION_HISTORY.md) para a distincao entre o grafo de estados, a arvore temporal de decisoes, a memoria por pagina e as projecoes de cobertura.
 
 ### 3. Compare Playwright vs CDP
 
@@ -450,7 +495,8 @@ Tambem existe a ferramenta MCP `watch_web_page`. Ela abre um browser visivel e o
   "pageMapDir": "artifacts/pages",
   "writePageMaps": true,
   "headless": false,
-  "screenshots": false
+  "screenshots": false,
+  "captureInputValues": true
 }
 ```
 
@@ -468,6 +514,8 @@ Ferramentas MCP adicionais para a extensao:
 ```
 
 Use `start_extension_observer_server` para iniciar o collector, carregue a extensao no navegador, autorize o dominio e depois consulte `get_extension_observer_state`.
+
+O estado retornado pela extensao inclui `explorationGraph`, mesmo quando a sessao teve apenas o snapshot inicial. Eventos de interacao sao armazenados na memoria, e snapshots diferentes criam transicoes observacionais.
 
 ## Exemplo resumido de JSON
 
@@ -521,7 +569,7 @@ A alternativa por extensao tambem e tecnicamente possivel sem Playwright porque 
 - Persistir mapas por rota e comparar versoes ao longo do tempo.
 - Integrar traces, rede e console em uma linha do tempo unica.
 - Adicionar uma camada de agente que consome o JSON e gera testes Playwright.
-- Evoluir a extensao para gerar grafo de estados e metricas comparativas de cobertura.
+- Evoluir a extensao para gerar arvore temporal de decisoes e metricas comparativas de cobertura.
 - Criar fixture academica para comparar quantitativamente Playwright vs extensao local.
 - Usar CodeRabbit em um repositorio Git para revisar seguranca, robustez e manutencao.
 

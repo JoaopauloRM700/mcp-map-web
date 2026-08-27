@@ -28,6 +28,7 @@
     collectorUrl: string;
     allowedOrigins: string[];
     snapshotIntervalMs: number;
+    captureInputValues: boolean;
   };
 
   type ObserverMessage = {
@@ -41,7 +42,8 @@
   const DEFAULT_CONFIG: ObserverConfig = {
     collectorUrl: "http://127.0.0.1:4370",
     allowedOrigins: ["http://localhost:*", "http://127.0.0.1:*"],
-    snapshotIntervalMs: 500
+    snapshotIntervalMs: 500,
+    captureInputValues: true
   };
 
   chromeApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -98,11 +100,12 @@
 
   function getConfig(): Promise<ObserverConfig> {
     return new Promise((resolve) => {
-      chromeApi.storage.local.get(["collectorUrl", "allowedOrigins", "snapshotIntervalMs"], (items) => {
+      chromeApi.storage.local.get(["collectorUrl", "allowedOrigins", "snapshotIntervalMs", "captureInputValues"], (items) => {
         resolve({
           collectorUrl: typeof items.collectorUrl === "string" ? items.collectorUrl : DEFAULT_CONFIG.collectorUrl,
           allowedOrigins: Array.isArray(items.allowedOrigins) ? items.allowedOrigins.filter((item): item is string => typeof item === "string") : DEFAULT_CONFIG.allowedOrigins,
-          snapshotIntervalMs: typeof items.snapshotIntervalMs === "number" ? clamp(items.snapshotIntervalMs, 250, 60000) : DEFAULT_CONFIG.snapshotIntervalMs
+          snapshotIntervalMs: typeof items.snapshotIntervalMs === "number" ? clamp(items.snapshotIntervalMs, 250, 60000) : DEFAULT_CONFIG.snapshotIntervalMs,
+          captureInputValues: typeof items.captureInputValues === "boolean" ? items.captureInputValues : DEFAULT_CONFIG.captureInputValues
         });
       });
     });
@@ -114,7 +117,8 @@
         {
           collectorUrl: config.collectorUrl || DEFAULT_CONFIG.collectorUrl,
           allowedOrigins: config.allowedOrigins.filter(Boolean),
-          snapshotIntervalMs: clamp(config.snapshotIntervalMs ?? DEFAULT_CONFIG.snapshotIntervalMs, 250, 60000)
+          snapshotIntervalMs: clamp(config.snapshotIntervalMs ?? DEFAULT_CONFIG.snapshotIntervalMs, 250, 60000),
+          captureInputValues: config.captureInputValues ?? DEFAULT_CONFIG.captureInputValues
         },
         resolve
       );

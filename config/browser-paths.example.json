@@ -1,0 +1,5 @@
+{
+  "chrome": "/usr/bin/google-chrome",
+  "edge": "/usr/bin/microsoft-edge",
+  "chromium": "/usr/bin/chromium"
+}

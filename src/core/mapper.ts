@@ -4,6 +4,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from "playwrig
 import { createStateHash, detectStateChange, hasRelevantChange } from "./change-detector.js";
 import { explorePage } from "./explorer.js";
 import { extractElements } from "./extractor.js";
+import { createGraphSession, type GraphSession } from "./graph-session.js";
 import { buildActionCandidates } from "./safety.js";
 import { hashString } from "./selectors.js";
 import type {
@@ -13,6 +14,7 @@ import type {
   NormalizedMapperOptions,
   NormalizedWatchOptions,
   PageState,
+  RuntimeInteraction,
   RuntimeMutation,
   StateChange,
   WatchOptions
@@ -30,6 +32,7 @@ export function normalizeOptions(input: MapperOptions): NormalizedMapperOptions 
     maxInteractions: clamp(input.maxInteractions ?? 8, 0, 50),
     depth: clamp(input.depth ?? 1, 0, 5),
     screenshots: input.screenshots ?? false,
+    captureInputValues: input.captureInputValues ?? true,
     headless: input.headless ?? true,
     timeoutMs: clamp(input.timeoutMs ?? 30000, 1000, 180000),
     artifactDir: input.artifactDir ?? path.resolve(process.cwd(), "artifacts"),
@@ -70,7 +73,7 @@ export async function mapWebPage(input: MapperOptions): Promise<MapResult> {
     });
 
     const page = await context.newPage();
-    await preparePageForObservation(page, logs);
+    await preparePageForObservation(page, logs, options.captureInputValues);
 
     logs.push({ timestamp: new Date().toISOString(), level: "info", message: `Navigating to ${options.url}` });
     await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: options.timeoutMs });
@@ -84,12 +87,13 @@ export async function mapWebPage(input: MapperOptions): Promise<MapResult> {
     };
 
     const initialState = await captureState("initial");
-    const exploration = await explorePage(page, initialState, options, captureState, () => readRuntimeMutations(page), logs);
+    const exploration = await explorePage(page, initialState, options, captureState, () => readRuntimeMutations(page), () => readRuntimeInteractions(page), logs);
     const currentState = exploration.currentState.domHash === initialState.domHash ? await captureState("current") : exploration.currentState;
     const actionsAvailable = buildActionCandidates(currentState, 0);
 
     return {
       source: "playwright",
+      sessionId: exploration.explorationGraph.sessionId,
       url: options.url,
       analyzedAt: new Date().toISOString(),
       initialState,
@@ -97,6 +101,7 @@ export async function mapWebPage(input: MapperOptions): Promise<MapResult> {
       stateChanges: exploration.stateChanges,
       currentState,
       testCandidates: actionsAvailable.slice(0, 20),
+      explorationGraph: exploration.explorationGraph,
       artifacts: { screenshots },
       logs
     };
@@ -134,7 +139,7 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
       }
     });
 
-    await preparePageForObservation(activePage, logs);
+    await preparePageForObservation(activePage, logs, options.captureInputValues);
     observedPages.add(activePage);
 
     logs.push({ timestamp: new Date().toISOString(), level: "info", message: `Watching ${options.url}` });
@@ -149,9 +154,10 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
     };
 
     const initialState = await captureState("watch-initial");
+    const graphSession = createGraphSession(createWatchSessionId(initialState), initialState, { frontierMode: "observation" });
     let currentState = initialState;
     const stateChanges: StateChange[] = [];
-    let result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs);
+    let result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs, graphSession);
     await emitWatchUpdate({
       kind: "initial",
       result,
@@ -177,7 +183,7 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
         stateChanges,
         logs,
         options,
-        preparePage: (candidate) => preparePageForObservation(candidate, logs),
+        preparePage: (candidate) => preparePageForObservation(candidate, logs, options.captureInputValues),
         setActivePage: (candidate) => {
           activePage = candidate;
         },
@@ -185,7 +191,13 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
       });
 
       if (pageSwitch.change) {
-        result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs);
+        graphSession.recordEvent({
+          trigger: pageSwitch.change.trigger,
+          origin: "passive",
+          eventType: "navigation",
+          metadata: { types: pageSwitch.change.types, afterUrl: pageSwitch.change.afterUrl }
+        });
+        result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs, graphSession);
         await emitWatchUpdate({
           kind: "change",
           result,
@@ -222,7 +234,7 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
             externalChange.types.push("returned_to_observed_site");
             externalChange.summary = `${externalChange.summary} Returned to the observed site.`;
           }
-          result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs);
+          result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs, graphSession);
           await emitWatchUpdate({
             kind: "change",
             result,
@@ -246,11 +258,22 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
       await ensureObserverInstalled(activePage);
 
       const mutations = await readRuntimeMutations(activePage);
+      const interactions = await readRuntimeInteractions(activePage);
+      for (const interaction of interactions) {
+        graphSession.recordEvent({
+          trigger: `event:${interaction.type}`,
+          origin: "manual",
+          eventType: interaction.type,
+          metadata: { target: interaction.target, ...interaction.details }
+        });
+      }
       const nextState = await captureState(`watch-${stateChanges.length + 1}`);
       const changed = hasRelevantChange(currentState, nextState);
 
       if (changed) {
-        const change = detectStateChange(currentState, nextState, "manual_interaction_or_page_update", mutations, stateChanges.length + 1);
+        const latestInteraction = interactions.at(-1);
+        const trigger = latestInteraction ? `event:${latestInteraction.type}` : "manual_interaction_or_page_update";
+        const change = detectStateChange(currentState, nextState, trigger, mutations, stateChanges.length + 1);
         stateChanges.push(change);
         if (currentState.url !== nextState.url) {
           logs.push({
@@ -259,8 +282,18 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
             message: `URL changed: ${currentState.url} -> ${nextState.url}`
           });
         }
+        graphSession.observe(nextState, {
+          trigger,
+          origin: latestInteraction ? "manual" : "passive",
+          eventType: latestInteraction?.type,
+          metadata: {
+            stateChangeId: change.id,
+            mutationsObserved: mutations.length,
+            observedEvents: interactions.map((interaction) => interaction.type)
+          }
+        });
         currentState = nextState;
-        result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs);
+        result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs, graphSession);
         await emitWatchUpdate({
           kind: "change",
           result,
@@ -272,7 +305,7 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
         });
         lastHeartbeatAt = Date.now();
       } else if (Date.now() - lastHeartbeatAt >= 10000) {
-        result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs);
+        result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs, graphSession);
         await emitWatchUpdate({
           kind: "heartbeat",
           result,
@@ -293,7 +326,7 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
       });
     }
 
-    result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs);
+    result = buildResult(options.url, initialState, currentState, stateChanges, screenshots, logs, graphSession);
     await emitWatchUpdate({
       kind: "finished",
       result,
@@ -309,10 +342,11 @@ export async function watchWebPage(input: WatchOptions): Promise<MapResult> {
   }
 }
 
-async function preparePageForObservation(page: Page, logs: MapLog[]): Promise<void> {
+async function preparePageForObservation(page: Page, logs: MapLog[], captureInputValues: boolean): Promise<void> {
   attachPageLogging(page, logs);
   await installEvaluationCompatibilityShim(page);
   await installChangeObserver(page);
+  await installInteractionObserver(page, captureInputValues);
   page.on("popup", (popup) => {
     logs.push({
       timestamp: new Date().toISOString(),
@@ -477,11 +511,13 @@ function buildResult(
   currentState: PageState,
   stateChanges: MapResult["stateChanges"],
   screenshots: string[],
-  logs: MapLog[]
+  logs: MapLog[],
+  graphSession: GraphSession
 ): MapResult {
   const actionsAvailable = buildActionCandidates(currentState, 0);
   return {
     source: "playwright",
+    sessionId: graphSession.graph.sessionId,
     url,
     analyzedAt: new Date().toISOString(),
     initialState,
@@ -489,6 +525,7 @@ function buildResult(
     stateChanges,
     currentState,
     testCandidates: actionsAvailable.slice(0, 20),
+    explorationGraph: graphSession.graph,
     artifacts: { screenshots },
     logs
   };
@@ -795,6 +832,284 @@ async function readRuntimeMutations(page: Page): Promise<RuntimeMutation[]> {
     .catch(() => []);
 }
 
+async function installInteractionObserver(page: Page, captureInputValues: boolean): Promise<void> {
+  await page.addInitScript(({ captureInputValues: shouldCaptureInputValues }) => {
+    const install = () => {
+      const win = window as typeof window & {
+        __mcpMapInteractions?: RuntimeInteraction[];
+        __mcpMapInteractionObserverInstalled?: boolean;
+      };
+      if (win.__mcpMapInteractionObserverInstalled || !document.documentElement) return;
+      win.__mcpMapInteractions = [];
+      let interactionSequence = 1;
+
+      const describeTarget = (target: EventTarget | null): string => {
+        if (!(target instanceof Element)) return "unknown";
+        const id = target.id ? `#${target.id}` : "";
+        const role = target.getAttribute("role") ? `[role=${target.getAttribute("role")}]` : "";
+        return `${target.tagName.toLowerCase()}${id}${role}`;
+      };
+
+      const interactionLabel = (target: Element): string | undefined => {
+        const value = target.getAttribute("aria-label") || target.getAttribute("placeholder") || target.textContent || "";
+        const normalized = value.replace(/\s+/g, " ").trim().slice(0, 300);
+        return normalized || undefined;
+      };
+
+      const interactionArea = (target: Element) => {
+        const rect = target.getBoundingClientRect();
+        return {
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height)
+        };
+      };
+
+      const interactionCoordinates = (event: Event) => {
+        if (!(event instanceof MouseEvent)) return undefined;
+        return {
+          clientX: event.clientX,
+          clientY: event.clientY,
+          pageX: event.pageX,
+          pageY: event.pageY,
+          screenX: event.screenX,
+          screenY: event.screenY
+        };
+      };
+
+      const modifiers = (event: MouseEvent | KeyboardEvent) => ({
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey
+      });
+
+      const buttonName = (button: number): string => {
+        if (button === 0) return "left";
+        if (button === 1) return "middle";
+        if (button === 2) return "right";
+        if (button === 3) return "back";
+        if (button === 4) return "forward";
+        return "none";
+      };
+
+      const clickDetails = (event: Event, target?: Element) => {
+        if (!(event instanceof MouseEvent) || !["click", "dblclick", "contextmenu"].includes(event.type)) return undefined;
+        return {
+          button: buttonName(event.button),
+          buttons: event.buttons,
+          clickCount: event.detail || (event.type === "dblclick" ? 2 : 1),
+          eventDetail: event.detail,
+          coordinates: interactionCoordinates(event),
+          targetArea: target ? interactionArea(target) : undefined,
+          modifiers: modifiers(event)
+        };
+      };
+
+      const pointerDetails = (event: Event) => {
+        if (!(event instanceof PointerEvent) || !["pointerdown", "pointerup"].includes(event.type)) return undefined;
+        return {
+          pointerId: event.pointerId,
+          pointerType: event.pointerType,
+          pressure: event.pressure,
+          button: buttonName(event.button),
+          buttons: event.buttons,
+          coordinates: interactionCoordinates(event),
+          modifiers: modifiers(event)
+        };
+      };
+
+      const isSensitiveElement = (target: Element): boolean => {
+        const values = [
+          target.getAttribute("type"),
+          target.getAttribute("name"),
+          target.getAttribute("id"),
+          target.getAttribute("autocomplete"),
+          target.getAttribute("aria-label"),
+          target.getAttribute("placeholder")
+        ].filter(Boolean).join(" ").toLowerCase();
+        return /password|passwd|secret|token|cpf|ssn|card|credit|cvv|cvc|email|e-mail|mail|phone|telefone/.test(values);
+      };
+
+      const controlValue = (target: Element): string | undefined => {
+        if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return target.value;
+        if (target instanceof HTMLElement && target.isContentEditable) return target.innerText;
+        return undefined;
+      };
+
+      const inputDetails = (event: Event, target: Element | undefined, shouldCapture: boolean) => {
+        if (!target || !["beforeinput", "input", "change"].includes(event.type)) return undefined;
+        const value = controlValue(target);
+        if (value === undefined) return undefined;
+        const sensitive = isSensitiveElement(target);
+        const valueCapture = sensitive ? "masked" : shouldCapture ? "captured" : "omitted";
+        return {
+          inputType: event instanceof InputEvent ? event.inputType : undefined,
+          data: event instanceof InputEvent && !sensitive ? event.data || undefined : undefined,
+          value: valueCapture === "captured" ? value : undefined,
+          valueLength: value.length,
+          valueCapture,
+          fieldType: target.getAttribute("type") || target.tagName.toLowerCase(),
+          checked: target instanceof HTMLInputElement && ["checkbox", "radio"].includes(target.type) ? target.checked : undefined,
+          selectedText: target instanceof HTMLSelectElement ? target.selectedOptions[0]?.textContent?.trim() : undefined
+        };
+      };
+
+      const keyboardDetails = (event: Event, target?: Element) => {
+        if (!(event instanceof KeyboardEvent) || !["keydown", "keyup"].includes(event.type)) return undefined;
+        const sensitive = target ? isSensitiveElement(target) : false;
+        return {
+          key: sensitive ? "[MASKED]" : event.key,
+          code: event.code,
+          repeat: event.repeat,
+          keyCapture: sensitive ? "masked" : "captured",
+          modifiers: modifiers(event)
+        };
+      };
+
+      for (const type of ["pointerdown", "pointerup", "click", "dblclick", "contextmenu", "focusin", "focusout", "beforeinput", "input", "change", "submit", "keydown", "keyup"]) {
+        document.addEventListener(type, (event) => {
+          const rawTarget = event.target instanceof Element ? event.target : undefined;
+          const target = rawTarget?.closest("a,button,input,textarea,select,summary,[role]") || rawTarget;
+          const details: Record<string, unknown> = {
+            tag: target?.tagName.toLowerCase(),
+            role: target?.getAttribute("role") ?? undefined,
+            id: target?.id || undefined,
+            type: target?.getAttribute("type") ?? undefined,
+            label: target ? interactionLabel(target) : undefined,
+            targetArea: target ? interactionArea(target) : undefined,
+            coordinates: interactionCoordinates(event),
+            click: clickDetails(event, target),
+            pointer: pointerDetails(event),
+            input: inputDetails(event, target, shouldCaptureInputValues),
+            keyboard: keyboardDetails(event, target),
+            eventSequence: interactionSequence
+          };
+          win.__mcpMapInteractions!.push({
+            sequence: interactionSequence++,
+            timestamp: new Date().toISOString(),
+            type,
+            target: describeTarget(target || null),
+            details
+          });
+        }, true);
+      }
+
+      win.__mcpMapInteractionObserverInstalled = true;
+    };
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", install, { once: true });
+    } else {
+      install();
+    }
+  }, { captureInputValues });
+
+  await page.evaluate(({ captureInputValues: shouldCaptureInputValues }) => {
+    const install = () => {
+      const win = window as typeof window & {
+        __mcpMapInteractions?: RuntimeInteraction[];
+        __mcpMapInteractionObserverInstalled?: boolean;
+      };
+      if (win.__mcpMapInteractionObserverInstalled || !document.documentElement) return;
+      win.__mcpMapInteractions = [];
+      const describeTarget = (target: EventTarget | null): string => {
+        if (!(target instanceof Element)) return "unknown";
+        const id = target.id ? `#${target.id}` : "";
+        const role = target.getAttribute("role") ? `[role=${target.getAttribute("role")}]` : "";
+        return `${target.tagName.toLowerCase()}${id}${role}`;
+      };
+      const interactionLabel = (target: Element): string | undefined => {
+        const value = target.getAttribute("aria-label") || target.getAttribute("placeholder") || target.textContent || "";
+        const normalized = value.replace(/\s+/g, " ").trim().slice(0, 300);
+        return normalized || undefined;
+      };
+      const interactionArea = (target: Element) => {
+        const rect = target.getBoundingClientRect();
+        return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
+      };
+      const interactionCoordinates = (event: Event) => {
+        if (!(event instanceof MouseEvent)) return undefined;
+        return { clientX: event.clientX, clientY: event.clientY, pageX: event.pageX, pageY: event.pageY, screenX: event.screenX, screenY: event.screenY };
+      };
+      const modifiers = (event: MouseEvent | KeyboardEvent) => ({ altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey });
+      const buttonName = (button: number): string => button === 0 ? "left" : button === 1 ? "middle" : button === 2 ? "right" : button === 3 ? "back" : button === 4 ? "forward" : "none";
+      const clickDetails = (event: Event, target?: Element) => {
+        if (!(event instanceof MouseEvent) || !["click", "dblclick", "contextmenu"].includes(event.type)) return undefined;
+        return { button: buttonName(event.button), buttons: event.buttons, clickCount: event.detail || (event.type === "dblclick" ? 2 : 1), eventDetail: event.detail, coordinates: interactionCoordinates(event), targetArea: target ? interactionArea(target) : undefined, modifiers: modifiers(event) };
+      };
+      const pointerDetails = (event: Event) => {
+        if (!(event instanceof PointerEvent) || !["pointerdown", "pointerup"].includes(event.type)) return undefined;
+        return { pointerId: event.pointerId, pointerType: event.pointerType, pressure: event.pressure, button: buttonName(event.button), buttons: event.buttons, coordinates: interactionCoordinates(event), modifiers: modifiers(event) };
+      };
+      const isSensitiveElement = (target: Element): boolean => {
+        const values = [target.getAttribute("type"), target.getAttribute("name"), target.getAttribute("id"), target.getAttribute("autocomplete"), target.getAttribute("aria-label"), target.getAttribute("placeholder")].filter(Boolean).join(" ").toLowerCase();
+        return /password|passwd|secret|token|cpf|ssn|card|credit|cvv|cvc|email|e-mail|mail|phone|telefone/.test(values);
+      };
+      const controlValue = (target: Element): string | undefined => {
+        if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return target.value;
+        if (target instanceof HTMLElement && target.isContentEditable) return target.innerText;
+        return undefined;
+      };
+      const inputDetails = (event: Event, target: Element | undefined, shouldCapture: boolean) => {
+        if (!target || !["beforeinput", "input", "change"].includes(event.type)) return undefined;
+        const value = controlValue(target);
+        if (value === undefined) return undefined;
+        const sensitive = isSensitiveElement(target);
+        const valueCapture = sensitive ? "masked" : shouldCapture ? "captured" : "omitted";
+        return { inputType: event instanceof InputEvent ? event.inputType : undefined, data: event instanceof InputEvent && !sensitive ? event.data || undefined : undefined, value: valueCapture === "captured" ? value : undefined, valueLength: value.length, valueCapture, fieldType: target.getAttribute("type") || target.tagName.toLowerCase(), checked: target instanceof HTMLInputElement && ["checkbox", "radio"].includes(target.type) ? target.checked : undefined, selectedText: target instanceof HTMLSelectElement ? target.selectedOptions[0]?.textContent?.trim() : undefined };
+      };
+      const keyboardDetails = (event: Event, target?: Element) => {
+        if (!(event instanceof KeyboardEvent) || !["keydown", "keyup"].includes(event.type)) return undefined;
+        const sensitive = target ? isSensitiveElement(target) : false;
+        return { key: sensitive ? "[MASKED]" : event.key, code: event.code, repeat: event.repeat, keyCapture: sensitive ? "masked" : "captured", modifiers: modifiers(event) };
+      };
+      let interactionSequence = 1;
+      for (const type of ["pointerdown", "pointerup", "click", "dblclick", "contextmenu", "focusin", "focusout", "beforeinput", "input", "change", "submit", "keydown", "keyup"]) {
+        document.addEventListener(type, (event) => {
+          const rawTarget = event.target instanceof Element ? event.target : undefined;
+          const target = rawTarget?.closest("a,button,input,textarea,select,summary,[role]") || rawTarget;
+          const details: Record<string, unknown> = {
+            tag: target?.tagName.toLowerCase(),
+            role: target?.getAttribute("role") ?? undefined,
+            id: target?.id || undefined,
+            type: target?.getAttribute("type") ?? undefined,
+            label: target ? interactionLabel(target) : undefined,
+            targetArea: target ? interactionArea(target) : undefined,
+            coordinates: interactionCoordinates(event),
+            click: clickDetails(event, target),
+            pointer: pointerDetails(event),
+            input: inputDetails(event, target, shouldCaptureInputValues),
+            keyboard: keyboardDetails(event, target),
+            eventSequence: interactionSequence
+          };
+          win.__mcpMapInteractions!.push({
+            sequence: interactionSequence++,
+            timestamp: new Date().toISOString(),
+            type,
+            target: describeTarget(target || null),
+            details
+          });
+        }, true);
+      }
+      win.__mcpMapInteractionObserverInstalled = true;
+    };
+    install();
+  }, { captureInputValues }).catch(() => undefined);
+}
+
+async function readRuntimeInteractions(page: Page): Promise<RuntimeInteraction[]> {
+  return page
+    .evaluate<RuntimeInteraction[]>(() => {
+      const win = window as typeof window & { __mcpMapInteractions?: RuntimeInteraction[] };
+      const interactions = win.__mcpMapInteractions ?? [];
+      win.__mcpMapInteractions = [];
+      return interactions;
+    })
+    .catch(() => []);
+}
+
 async function getMutationCount(page: Page): Promise<number> {
   return page
     .evaluate<number>(() => {
@@ -802,6 +1117,10 @@ async function getMutationCount(page: Page): Promise<number> {
       return win.__mcpMapMutations?.length ?? 0;
     })
     .catch(() => 0);
+}
+
+function createWatchSessionId(initialState: PageState): string {
+  return `watch_${initialState.capturedAt.replace(/[^0-9A-Za-z]+/g, "_").replace(/^_+|_+$/g, "")}`;
 }
 
 async function waitForInitialLoad(page: Page, timeoutMs: number): Promise<void> {

@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createStateHash, detectStateChange, hasRelevantChange } from "../core/change-detector.js";
+import { createGraphSession, type GraphSession } from "../core/graph-session.js";
 import { buildActionCandidates } from "../core/safety.js";
 import { buildElementId, buildPlaywrightSelector, hashString } from "../core/selectors.js";
-import type { MapLog, MapResult, MappedElement, PageState, RuntimeMutation, StateChange } from "../core/types.js";
+import type { MapLog, MapResult, MappedElement, PageState, RuntimeInteraction, RuntimeMutation, StateChange } from "../core/types.js";
 
 type RawElement = Omit<MappedElement, "elementId" | "suggestedPlaywrightSelector">;
 
@@ -15,6 +16,7 @@ export interface CdpWatchOptions {
   logPath?: string;
   pageMapDir?: string;
   writePageMaps?: boolean;
+  captureInputValues?: boolean;
   pollIntervalMs?: number;
   durationMs?: number;
   onUpdate?: (update: CdpWatchUpdate) => void | Promise<void>;
@@ -35,6 +37,7 @@ interface NormalizedCdpWatchOptions {
   logPath: string;
   pageMapDir: string;
   writePageMaps: boolean;
+  captureInputValues: boolean;
   pollIntervalMs: number;
   durationMs: number;
 }
@@ -52,6 +55,7 @@ interface BrowserCapture {
   title: string;
   mutationCount: number;
   mutations: RuntimeMutation[];
+  interactions: RuntimeInteraction[];
   ariaSnapshot?: string;
   elements: RawElement[];
 }
@@ -67,9 +71,10 @@ export async function watchChromiumCdp(input: CdpWatchOptions): Promise<MapResul
     await session.send("Runtime.enable");
     await session.send("Page.enable");
 
-    const initialState = await capturePageState(session, 0);
+    const initialState = await capturePageState(session, 0, options.captureInputValues);
+    const graphSession = createCdpGraphSession(initialState);
     let currentState = initialState;
-    let result = buildResult(initialState.url, initialState, currentState, stateChanges, logs);
+    let result = buildCdpGraphResult(initialState.url, initialState, currentState, stateChanges, logs, graphSession);
     await appendLog(options.logPath, logs, "info", `Initial CDP snapshot captured for ${initialState.url} (${initialState.elements.length} elements)`);
     await emitUpdate({
       kind: "initial",
@@ -91,19 +96,44 @@ export async function watchChromiumCdp(input: CdpWatchOptions): Promise<MapResul
 
       let nextState: PageState;
       try {
-        nextState = await capturePageState(session, sequence++);
+        nextState = await capturePageState(session, sequence++, options.captureInputValues);
       } catch (error) {
         await appendLog(options.logPath, logs, "warn", "CDP snapshot failed; retrying.", error instanceof Error ? error.message : String(error));
         continue;
       }
 
+      const observedInteractions = nextState.runtimeInteractions ?? [];
+      for (const interaction of observedInteractions) {
+        graphSession.recordEvent({
+          trigger: `event:${interaction.type}`,
+          origin: "manual",
+          eventType: interaction.type,
+          metadata: { target: interaction.target, ...(interaction.details ?? {}) },
+          createdAt: interaction.timestamp
+        });
+      }
+      const latestInteraction = observedInteractions.at(-1);
+      const latestInteractionIsDecision = latestInteraction ? isDecisionEventType(latestInteraction.type) : false;
+
       if (hasRelevantChange(currentState, nextState)) {
-        const change = detectStateChange(currentState, nextState, "cdp_poll", [], stateChanges.length + 1);
+        const trigger = latestInteraction ? `event:${latestInteraction.type}` : "cdp_poll";
+        const change = detectStateChange(currentState, nextState, trigger, nextState.runtimeMutations ?? [], stateChanges.length + 1);
         stateChanges.push(change);
+        graphSession.observe(nextState, {
+          trigger,
+          origin: latestInteractionIsDecision ? "manual" : "passive",
+          eventType: latestInteraction?.type,
+          metadata: {
+            stateChangeId: change.id,
+            previousMutationCount: currentState.mutationCount,
+            mutationCount: nextState.mutationCount,
+            observedEvents: observedInteractions.map((interaction) => interaction.type)
+          }
+        });
         const elementDelta = nextState.elements.length - currentState.elements.length;
         const logLine = formatChangeLine(change, nextState.elements.length, elementDelta);
         currentState = nextState;
-        result = buildResult(initialState.url, initialState, currentState, stateChanges, logs);
+        result = buildCdpGraphResult(initialState.url, initialState, currentState, stateChanges, logs, graphSession);
         await appendLog(options.logPath, logs, "info", logLine);
         await emitUpdate({
           kind: "change",
@@ -119,7 +149,7 @@ export async function watchChromiumCdp(input: CdpWatchOptions): Promise<MapResul
         lastHeartbeatAt = Date.now();
       } else {
         currentState = nextState;
-        result = buildResult(initialState.url, initialState, currentState, stateChanges, logs);
+        result = buildCdpGraphResult(initialState.url, initialState, currentState, stateChanges, logs, graphSession);
         await persistResult(result, options.outputPath, options.pageMapDir, options.writePageMaps);
         if (Date.now() - lastHeartbeatAt >= 10000) {
           const logLine = `Still watching ${currentState.url} (${currentState.elements.length} elements)`;
@@ -138,7 +168,7 @@ export async function watchChromiumCdp(input: CdpWatchOptions): Promise<MapResul
       }
     }
 
-    result = buildResult(initialState.url, initialState, currentState, stateChanges, logs);
+    result = buildCdpGraphResult(initialState.url, initialState, currentState, stateChanges, logs, graphSession);
     await emitUpdate({
       kind: "finished",
       result,
@@ -184,8 +214,8 @@ async function findTarget(options: NormalizedCdpWatchOptions): Promise<CdpTarget
   return targets.find((target) => /^https?:\/\//.test(target.url)) ?? targets[0];
 }
 
-async function capturePageState(session: CdpSession, sequence: number): Promise<PageState> {
-  await installObserver(session);
+async function capturePageState(session: CdpSession, sequence: number, captureInputValues: boolean): Promise<PageState> {
+  await installObserver(session, captureInputValues);
   const capture = await evaluateJson<BrowserCapture>(session, browserCaptureExpression());
   const elements = capture.elements.map((raw, index) => {
     const element: MappedElement = {
@@ -212,18 +242,23 @@ async function capturePageState(session: CdpSession, sequence: number): Promise<
     domHash: createStateHash(partial),
     ariaSnapshot: capture.ariaSnapshot,
     mutationCount: capture.mutationCount,
+    runtimeMutations: capture.mutations,
+    runtimeInteractions: capture.interactions,
     elements
   };
 }
 
-async function installObserver(session: CdpSession): Promise<void> {
+async function installObserver(session: CdpSession, captureInputValues: boolean): Promise<void> {
   await session.send("Runtime.evaluate", {
     expression: `(() => {
       const win = window;
       if (win.__mcpMapCdpObserverInstalled || !document.documentElement) return true;
       win.__mcpMapCdpMutations = [];
       win.__mcpMapCdpMutationCount = 0;
+      win.__mcpMapCdpInteractions = [];
       let index = 0;
+      let interactionSequence = 1;
+      const shouldCaptureInputValues = ${JSON.stringify(captureInputValues)};
       const describeTarget = (target) => {
         if (!(target instanceof Element)) return "unknown";
         const id = target.id ? "#" + target.id : "";
@@ -235,6 +270,96 @@ async function installObserver(session: CdpSession): Promise<void> {
         win.__mcpMapCdpMutationCount += 1;
         if (win.__mcpMapCdpMutations.length > 1000) {
           win.__mcpMapCdpMutations = win.__mcpMapCdpMutations.slice(-1000);
+        }
+      };
+      const describeInteractionTarget = (target) => {
+        if (!(target instanceof Element)) return { target: "unknown" };
+        const normalizeEventText = (value) => (value || "").replace(/\s+/g, " ").trim().slice(0, 300);
+        const tag = target.tagName.toLowerCase();
+        const id = target.id ? "#" + target.id : "";
+        const role = target.getAttribute("role") ? "[role=" + target.getAttribute("role") + "]" : "";
+        const details = {
+          target: tag + id + role,
+          tag,
+          role: target.getAttribute("role") || undefined,
+          id: target.id || undefined,
+          type: target.getAttribute("type") || undefined,
+          label: normalizeEventText(target.getAttribute("aria-label") || target.textContent)
+        };
+        if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+          details.valueLength = target.value.length;
+          if (target instanceof HTMLInputElement && ["checkbox", "radio"].includes(target.type)) details.checked = target.checked;
+        }
+        if (target instanceof HTMLSelectElement) {
+          details.valueLength = target.value.length;
+          details.selectedText = normalizeEventText(target.selectedOptions[0]?.textContent);
+        }
+        return details;
+      };
+      const interactionArea = (target) => {
+        const rect = target.getBoundingClientRect();
+        return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
+      };
+      const interactionCoordinates = (event) => {
+        if (!(event instanceof MouseEvent)) return undefined;
+        return { clientX: event.clientX, clientY: event.clientY, pageX: event.pageX, pageY: event.pageY, screenX: event.screenX, screenY: event.screenY };
+      };
+      const modifiers = (event) => ({ altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey });
+      const buttonName = (button) => button === 0 ? "left" : button === 1 ? "middle" : button === 2 ? "right" : button === 3 ? "back" : button === 4 ? "forward" : "none";
+      const clickDetails = (event, target) => {
+        if (!(event instanceof MouseEvent) || !["click", "dblclick", "contextmenu"].includes(event.type)) return undefined;
+        return { button: buttonName(event.button), buttons: event.buttons, clickCount: event.detail || (event.type === "dblclick" ? 2 : 1), eventDetail: event.detail, coordinates: interactionCoordinates(event), targetArea: target ? interactionArea(target) : undefined, modifiers: modifiers(event) };
+      };
+      const pointerDetails = (event) => {
+        if (!(event instanceof PointerEvent) || !["pointerdown", "pointerup"].includes(event.type)) return undefined;
+        return { pointerId: event.pointerId, pointerType: event.pointerType, pressure: event.pressure, button: buttonName(event.button), buttons: event.buttons, coordinates: interactionCoordinates(event), modifiers: modifiers(event) };
+      };
+      const isSensitiveElement = (target) => {
+        const values = [target.getAttribute("type"), target.getAttribute("name"), target.getAttribute("id"), target.getAttribute("autocomplete"), target.getAttribute("aria-label"), target.getAttribute("placeholder")].filter(Boolean).join(" ").toLowerCase();
+        return /password|passwd|secret|token|cpf|ssn|card|credit|cvv|cvc|email|e-mail|mail|phone|telefone/.test(values);
+      };
+      const controlValue = (target) => {
+        if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return target.value;
+        if (target instanceof HTMLElement && target.isContentEditable) return target.innerText;
+        return undefined;
+      };
+      const inputDetails = (event, target) => {
+        if (!target || !["beforeinput", "input", "change"].includes(event.type)) return undefined;
+        const value = controlValue(target);
+        if (value === undefined) return undefined;
+        const sensitive = isSensitiveElement(target);
+        const valueCapture = sensitive ? "masked" : shouldCaptureInputValues ? "captured" : "omitted";
+        return { inputType: event instanceof InputEvent ? event.inputType : undefined, data: event instanceof InputEvent && !sensitive ? event.data || undefined : undefined, value: valueCapture === "captured" ? value : undefined, valueLength: value.length, valueCapture, fieldType: target.getAttribute("type") || target.tagName.toLowerCase(), checked: target instanceof HTMLInputElement && ["checkbox", "radio"].includes(target.type) ? target.checked : undefined, selectedText: target instanceof HTMLSelectElement ? target.selectedOptions[0]?.textContent?.trim() : undefined };
+      };
+      const keyboardDetails = (event, target) => {
+        if (!(event instanceof KeyboardEvent) || !["keydown", "keyup"].includes(event.type)) return undefined;
+        const sensitive = target ? isSensitiveElement(target) : false;
+        return { key: sensitive ? "[MASKED]" : event.key, code: event.code, repeat: event.repeat, keyCapture: sensitive ? "masked" : "captured", modifiers: modifiers(event) };
+      };
+      const pushInteraction = (type, event) => {
+        const rawTarget = event.target;
+        const target = rawTarget instanceof Element
+          ? rawTarget.closest("a,button,input,textarea,select,summary,[role]") || rawTarget
+          : rawTarget;
+        const details = {
+          ...describeInteractionTarget(target),
+          targetArea: target instanceof Element ? interactionArea(target) : undefined,
+          coordinates: interactionCoordinates(event),
+          click: clickDetails(event, target),
+          pointer: pointerDetails(event),
+          input: inputDetails(event, target),
+          keyboard: keyboardDetails(event, target),
+          eventSequence: interactionSequence
+        };
+        win.__mcpMapCdpInteractions.push({
+          sequence: interactionSequence++,
+          timestamp: new Date().toISOString(),
+          type,
+          target: details.target || "unknown",
+          details
+        });
+        if (win.__mcpMapCdpInteractions.length > 500) {
+          win.__mcpMapCdpInteractions = win.__mcpMapCdpInteractions.slice(-500);
         }
       };
       const observer = new MutationObserver((records) => {
@@ -251,6 +376,9 @@ async function installObserver(session: CdpSession): Promise<void> {
         }
       });
       observer.observe(document.documentElement, { attributes: true, childList: true, characterData: true, subtree: true });
+      for (const eventType of ["pointerdown", "pointerup", "click", "dblclick", "contextmenu", "focusin", "focusout", "beforeinput", "input", "change", "submit", "keydown", "keyup"]) {
+        document.addEventListener(eventType, (event) => pushInteraction(eventType, event), true);
+      }
       const emitRoute = (type, before) => pushMutation({
         index: index++,
         timestamp: new Date().toISOString(),
@@ -498,22 +626,38 @@ function browserCaptureExpression(): string {
     });
     const mutations = window.__mcpMapCdpMutations || [];
     window.__mcpMapCdpMutations = [];
+    const interactions = window.__mcpMapCdpInteractions || [];
+    window.__mcpMapCdpInteractions = [];
     const ariaSnapshot = elements.filter((element) => element.role || element.accessibleName || element.text).slice(0, 200).map((element) => (element.role || element.tag) + ": " + (element.accessibleName || element.text || element.ariaLabel || "")).join("\\n");
     return {
       url: window.location.href,
       title: document.title,
       mutationCount: window.__mcpMapCdpMutationCount || 0,
       mutations,
+      interactions,
       ariaSnapshot,
       elements
     };
   })()`;
 }
 
-function buildResult(url: string, initialState: PageState, currentState: PageState, stateChanges: StateChange[], logs: MapLog[]): MapResult {
+export function createCdpGraphSession(initialState: PageState): GraphSession {
+  const sessionId = initialState.sessionId ?? `cdp_${initialState.capturedAt.replace(/[^0-9A-Za-z]+/g, "_").replace(/^_+|_+$/g, "")}`;
+  return createGraphSession(sessionId, initialState, { frontierMode: "observation" });
+}
+
+export function buildCdpGraphResult(
+  url: string,
+  initialState: PageState,
+  currentState: PageState,
+  stateChanges: StateChange[],
+  logs: MapLog[],
+  graphSession: GraphSession
+): MapResult {
   const actionsAvailable = buildActionCandidates(currentState, 0);
   return {
     source: "chromium-cdp",
+    sessionId: graphSession.graph.sessionId,
     url,
     analyzedAt: new Date().toISOString(),
     initialState,
@@ -521,6 +665,7 @@ function buildResult(url: string, initialState: PageState, currentState: PageSta
     stateChanges,
     currentState,
     testCandidates: actionsAvailable.slice(0, 20),
+    explorationGraph: graphSession.graph,
     artifacts: { screenshots: [] },
     logs
   };
@@ -596,6 +741,10 @@ function formatChangeLine(change: StateChange, elementCount: number, elementDelt
   return `${change.summary}${urlPart} (${elementCount} elements, delta ${delta})`;
 }
 
+function isDecisionEventType(eventType: string): boolean {
+  return ["click", "dblclick", "contextmenu", "beforeinput", "input", "change", "submit", "keydown"].includes(eventType);
+}
+
 function slugForUrl(url: string): string {
   const parsed = new URL(url);
   const pathname = parsed.pathname.replace(/^\/$/, "root").replace(/^\/+|\/+$/g, "").replace(/\//g, "__") || "root";
@@ -613,6 +762,7 @@ function normalizeOptions(input: CdpWatchOptions): NormalizedCdpWatchOptions {
     logPath: path.resolve(input.logPath ?? path.join(path.dirname(outputPath), `${path.basename(outputPath, path.extname(outputPath))}.log`)),
     pageMapDir: path.resolve(input.pageMapDir ?? path.join(path.dirname(outputPath), "cdp-pages")),
     writePageMaps: input.writePageMaps ?? true,
+    captureInputValues: input.captureInputValues ?? true,
     pollIntervalMs: clamp(input.pollIntervalMs ?? 500, 250, 60000),
     durationMs: clamp(input.durationMs ?? 0, 0, 24 * 60 * 60 * 1000)
   };

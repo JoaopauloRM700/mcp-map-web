@@ -5,3 +5,4 @@ dist/
 extension-dist/
 coverage/
 *.log
+/config/browser-paths.json

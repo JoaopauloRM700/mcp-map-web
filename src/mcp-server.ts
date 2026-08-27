@@ -20,6 +20,7 @@ server.tool(
     maxInteractions: z.number().int().min(0).max(50).optional().default(8),
     depth: z.number().int().min(0).max(5).optional().default(1),
     screenshots: z.boolean().optional().default(false),
+    captureInputValues: z.boolean().optional().default(true),
     headless: z.boolean().optional().default(true),
     timeoutMs: z.number().int().min(1000).max(180000).optional().default(30000)
   },
@@ -49,6 +50,7 @@ server.tool(
     pageMapDir: z.string().optional().describe("Optional directory for per-URL JSON maps."),
     writePageMaps: z.boolean().optional().default(true),
     screenshots: z.boolean().optional().default(false),
+    captureInputValues: z.boolean().optional().default(true),
     headless: z.boolean().optional().default(false),
     timeoutMs: z.number().int().min(1000).max(180000).optional().default(30000)
   },
@@ -79,7 +81,8 @@ server.tool(
     logPath: z.string().optional(),
     pageMapDir: z.string().optional(),
     writePageMaps: z.boolean().optional().default(true),
-    allowedOrigins: z.array(z.string()).optional().default(["*"])
+    allowedOrigins: z.array(z.string()).optional().default(["*"]),
+    captureInputValues: z.boolean().optional().default(true)
   },
   async (input) => {
     if (extensionObserverServer) {

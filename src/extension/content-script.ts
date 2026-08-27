@@ -58,6 +58,7 @@
       collectorUrl: string;
       allowedOrigins: string[];
       snapshotIntervalMs?: number;
+      captureInputValues?: boolean;
     };
   };
 
@@ -69,6 +70,7 @@
   const SNAPSHOT_DEBOUNCE_MS = 250;
 
   let sequence = 0;
+  let interactionSequence = 1;
   let mutationIndex = 0;
   let mutationCount = 0;
   let pendingSnapshot: number | undefined;
@@ -86,18 +88,18 @@
     const snapshotIntervalMs = clamp(response.config?.snapshotIntervalMs ?? 500, 250, 60000);
 
     if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", () => start(snapshotIntervalMs), { once: true });
+      document.addEventListener("DOMContentLoaded", () => start(snapshotIntervalMs, response.config?.captureInputValues ?? true), { once: true });
     } else {
-      start(snapshotIntervalMs);
+      start(snapshotIntervalMs, response.config?.captureInputValues ?? true);
     }
   }
 
-  function start(snapshotIntervalMs: number): void {
+  function start(snapshotIntervalMs: number, captureInputValues: boolean): void {
     if (started || !document.documentElement) return;
     started = true;
     injectPageBridge();
     installMutationObserver();
-    installInteractionListeners();
+    installInteractionListeners(captureInputValues);
     installRouteBridgeListener();
     scheduleSnapshot("initial");
     periodicSnapshot = window.setInterval(() => scheduleSnapshot("interval"), snapshotIntervalMs);
@@ -141,18 +143,14 @@
     });
   }
 
-  function installInteractionListeners(): void {
-    for (const type of ["click", "focusin", "input", "change", "submit"]) {
+  function installInteractionListeners(captureInputValues: boolean): void {
+    for (const type of ["pointerdown", "pointerup", "click", "dblclick", "contextmenu", "focusin", "focusout", "beforeinput", "input", "change", "submit", "keydown", "keyup"]) {
       document.addEventListener(
         type,
         (event) => {
-          const target = event.target instanceof Element ? event.target : undefined;
-          void sendEvent(type, target, {
-            url: window.location.href,
-            tag: target?.tagName.toLowerCase(),
-            role: target ? inferRole(target) : undefined,
-            context: target ? contextFor(target) : undefined
-          });
+          const rawTarget = event.target instanceof Element ? event.target : undefined;
+          const target = rawTarget?.closest("a,button,input,textarea,select,summary,[role]") || rawTarget;
+          void sendEvent(type, target, interactionDetails(event, target, captureInputValues));
           scheduleSnapshot(`event:${type}`);
         },
         true
@@ -202,16 +200,111 @@
   }
 
   async function sendEvent(type: string, target?: Element, details?: Record<string, unknown>): Promise<void> {
+    const eventSequence = typeof details?.eventSequence === "number" ? details.eventSequence : interactionSequence++;
     const payload = {
       source: SOURCE,
       sessionId: SESSION_ID,
       timestamp: new Date().toISOString(),
       url: window.location.href,
       type,
+      sequence: eventSequence,
       target: target ? describeTarget(target) : undefined,
-      details
+      details: { ...details, eventSequence }
     };
     await sendRuntimeMessage({ type: "observer:event", payload });
+  }
+
+  function interactionDetails(event: Event, target: Element | undefined, captureInputValues: boolean): Record<string, unknown> {
+    const details: Record<string, unknown> = {
+      url: window.location.href,
+      tag: target?.tagName.toLowerCase(),
+      role: target ? inferRole(target) : undefined,
+      id: target?.id || undefined,
+      type: target?.getAttribute("type") || undefined,
+      label: target ? getAccessibleName(target) : undefined,
+      context: target ? contextFor(target) : undefined,
+      targetArea: target ? interactionArea(target) : undefined,
+      coordinates: interactionCoordinates(event),
+      click: clickDetails(event, target),
+      pointer: pointerDetails(event),
+      input: inputDetails(event, target, captureInputValues),
+      keyboard: keyboardDetails(event, target)
+    };
+    return details;
+  }
+
+  function interactionArea(target: Element): { x: number; y: number; width: number; height: number } {
+    const rect = target.getBoundingClientRect();
+    return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
+  }
+
+  function interactionCoordinates(event: Event): Record<string, number> | undefined {
+    if (!(event instanceof MouseEvent)) return undefined;
+    return { clientX: event.clientX, clientY: event.clientY, pageX: event.pageX, pageY: event.pageY, screenX: event.screenX, screenY: event.screenY };
+  }
+
+  function modifiers(event: MouseEvent | KeyboardEvent): Record<string, boolean> {
+    return { altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey };
+  }
+
+  function buttonName(button: number): string {
+    return button === 0 ? "left" : button === 1 ? "middle" : button === 2 ? "right" : button === 3 ? "back" : button === 4 ? "forward" : "none";
+  }
+
+  function clickDetails(event: Event, target?: Element): Record<string, unknown> | undefined {
+    if (!(event instanceof MouseEvent) || !["click", "dblclick", "contextmenu"].includes(event.type)) return undefined;
+    return {
+      button: buttonName(event.button),
+      buttons: event.buttons,
+      clickCount: event.detail || (event.type === "dblclick" ? 2 : 1),
+      eventDetail: event.detail,
+      coordinates: interactionCoordinates(event),
+      targetArea: target ? interactionArea(target) : undefined,
+      modifiers: modifiers(event)
+    };
+  }
+
+  function pointerDetails(event: Event): Record<string, unknown> | undefined {
+    if (!(event instanceof PointerEvent) || !["pointerdown", "pointerup"].includes(event.type)) return undefined;
+    return {
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      pressure: event.pressure,
+      button: buttonName(event.button),
+      buttons: event.buttons,
+      coordinates: interactionCoordinates(event),
+      modifiers: modifiers(event)
+    };
+  }
+
+  function controlValue(target: Element): string | undefined {
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return target.value;
+    if (target instanceof HTMLElement && target.isContentEditable) return target.innerText;
+    return undefined;
+  }
+
+  function inputDetails(event: Event, target: Element | undefined, captureInputValues: boolean): Record<string, unknown> | undefined {
+    if (!target || !["beforeinput", "input", "change"].includes(event.type)) return undefined;
+    const value = controlValue(target);
+    if (value === undefined) return undefined;
+    const sensitive = isSensitiveElement(target);
+    const valueCapture = sensitive ? "masked" : captureInputValues ? "captured" : "omitted";
+    return {
+      inputType: event instanceof InputEvent ? event.inputType : undefined,
+      data: event instanceof InputEvent && !sensitive ? event.data || undefined : undefined,
+      value: valueCapture === "captured" ? value : undefined,
+      valueLength: value.length,
+      valueCapture,
+      fieldType: target.getAttribute("type") || target.tagName.toLowerCase(),
+      checked: target instanceof HTMLInputElement && ["checkbox", "radio"].includes(target.type) ? target.checked : undefined,
+      selectedText: target instanceof HTMLSelectElement ? normalizeText(target.selectedOptions[0]?.textContent) : undefined
+    };
+  }
+
+  function keyboardDetails(event: Event, target?: Element): Record<string, unknown> | undefined {
+    if (!(event instanceof KeyboardEvent) || !["keydown", "keyup"].includes(event.type)) return undefined;
+    const sensitive = target ? isSensitiveElement(target) : false;
+    return { key: sensitive ? "[MASKED]" : event.key, code: event.code, repeat: event.repeat, keyCapture: sensitive ? "masked" : "captured", modifiers: modifiers(event) };
   }
 
   function drainMutations(): RuntimeMutation[] {

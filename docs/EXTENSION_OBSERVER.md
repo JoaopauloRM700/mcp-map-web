@@ -19,7 +19,7 @@ A finalidade academica e permitir comparacao com o motor Playwright atual:
 - `src/extension/page-bridge.ts`: roda no contexto principal da pagina para observar rotas SPA.
 - `src/extension/background.ts`: valida configuracao e encaminha dados para o collector.
 - `src/extension/popup.ts`: configura collector e origens autorizadas.
-- `src/observer/collector.ts`: recebe snapshots/eventos, atualiza JSON, log e mapas por URL.
+- `src/observer/collector.ts`: recebe snapshots/eventos, atualiza JSON, grafo, memoria de elementos, log e mapas por URL.
 - `src/observer/comparison.ts`: compara mapas gerados por Playwright e pela extensao.
 
 ## Fluxo de dados
@@ -41,14 +41,18 @@ flowchart LR
 - `getComputedStyle` para visibilidade e sinais de clique.
 - `MutationObserver` para alteracoes no DOM.
 - `IntersectionObserver` para mudancas de visibilidade no viewport.
-- `addEventListener` em modo capture para `click`, `focusin`, `input`, `change` e `submit`.
+- `addEventListener` em modo capture para ponteiro, clique, foco, teclado, entrada, alteracao e submissao.
 - `history.pushState`, `history.replaceState`, `popstate` e `hashchange` para rotas SPA.
 - `chrome.runtime` e `chrome.storage.local` para comunicacao e configuracao da extensao.
 
 ## Seguranca e privacidade
 
 - A extensao so observa origens cadastradas pelo usuario no popup.
-- Valores digitados em inputs nao sao enviados.
+- Por padrao, texto de campos nao sensiveis pode ser enviado para memoria funcional; a opcao `captureInputValues: false` desliga essa captura e preserva somente estrutura, tipo e comprimento.
+- Campos sensiveis (senha, token, CPF/SSN, cartao, CVV/CVC, e-mail e telefone) nao persistem valor nem dados incrementais; ficam marcados como `valueCapture: "masked"`.
+- O evento de preenchimento continua no historico, com alvo, tipo, comprimento, sequencia e `valueCapture`, para que a funcionalidade seja considerada exercitada sem expor o conteudo.
+- O collector repete a sanitizacao na fronteira HTTP para proteger contra payloads antigos ou inconsistentes.
+- O grafo registra eventos de interacao sem afirmar que um evento causou uma mudanca posterior quando essa relacao nao pode ser provada.
 - Campos sensiveis como senha, token, CPF, cartao, e-mail e telefone nao recebem `valueLength`.
 - Iframes cross-origin nao sao inspecionados.
 - Navegacoes externas aparecem como mudancas de URL, mas o collector pode rejeitar origens nao autorizadas.
@@ -61,6 +65,8 @@ npm.cmd run observer:server -- --port 4370 --output artifacts/extension-map.json
 ```
 
 Depois, carregue `extension-dist/` como extensao sem compactacao, autorize a origem no popup e recarregue o site observado.
+
+O arquivo gerado tambem contem `explorationGraph`, com estados observados, transicoes, eventos de interacao e memoria agregada dos elementos encontrados ao longo da sessao. Cada interacao preserva `sequence`, alvo, area de clique, coordenadas, tipo de clique, teclado, entrada e, quando aplicavel, um `eventTrace` ordenado.
 
 ## Comparacao
 

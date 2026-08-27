@@ -10,6 +10,7 @@
     collectorUrl: string;
     allowedOrigins: string[];
     snapshotIntervalMs: number;
+    captureInputValues: boolean;
   };
 
   type ConfigResponse = {
@@ -23,6 +24,7 @@
   const collectorInput = document.getElementById("collector") as HTMLInputElement;
   const originsInput = document.getElementById("origins") as HTMLTextAreaElement;
   const intervalInput = document.getElementById("interval") as HTMLInputElement;
+  const captureInputValuesInput = document.getElementById("capture-input-values") as HTMLInputElement;
   const saveButton = document.getElementById("save") as HTMLButtonElement;
   const allowCurrentButton = document.getElementById("allow-current") as HTMLButtonElement;
   const status = document.getElementById("status") as HTMLDivElement;
@@ -41,6 +43,7 @@
     collectorInput.value = response.config.collectorUrl;
     originsInput.value = response.config.allowedOrigins.join("\n");
     intervalInput.value = String(response.config.snapshotIntervalMs ?? 500);
+    captureInputValuesInput.checked = response.config.captureInputValues ?? true;
     setStatus(response.currentOrigin ? `Current origin: ${response.currentOrigin}` : "Open an http or https page to allow its origin.");
   }
 
@@ -51,7 +54,8 @@
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean),
-      snapshotIntervalMs: clamp(Number(intervalInput.value) || 500, 250, 60000)
+      snapshotIntervalMs: clamp(Number(intervalInput.value) || 500, 250, 60000),
+      captureInputValues: captureInputValuesInput.checked
     };
     const response = await sendRuntimeMessage<ConfigResponse>({ type: "observer:set-popup-config", config });
     setStatus(response?.ok ? "Configuration saved." : response?.error ?? "Could not save configuration.");
@@ -63,6 +67,7 @@
       collectorInput.value = response.config.collectorUrl;
       originsInput.value = response.config.allowedOrigins.join("\n");
       intervalInput.value = String(response.config.snapshotIntervalMs ?? 500);
+      captureInputValuesInput.checked = response.config.captureInputValues ?? true;
     }
     setStatus(response?.ok ? "Current origin allowed." : response?.error ?? "Could not allow current origin.");
   }
